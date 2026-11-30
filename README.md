@@ -208,7 +208,17 @@ le vôtre (login hors-ligne, donc `online-mode=false`). Quatre onglets :
 4. **Appareil** — identifiant de l'installation, nom de l'instance, maintien en
    vie (écran + audio d'arrière-plan), limites d'usage.
 
-### Realms Bedrock : le téléphone décide, le pont connecte
+### Realms Bedrock : ce qui tourne sur le téléphone
+
+- connexion Microsoft par code d'appareil, jetons dans le Keychain/Keystore ;
+- liste des Realms du compte (`pocket.realms.minecraft.net`) ;
+- **découverte RakNet en UDP depuis l'appareil** : le bouton *Tester* envoie un
+  `Unconnected Ping` au Realm et affiche son annonce (version, protocole, joueurs).
+
+La couche de jeu Bedrock (RakNet fiable, login JWT/X25519/AES-GCM, paquets de
+jeu) n'est pas encore écrite : elle demande un vrai serveur pour être validée.
+
+### Realms Bedrock : le pont pour jouer maintenant
 
 Un Realm Bedrock parle **RakNet en UDP** avec une couche Bedrock chiffrée ; ni
 React Native ni Expo n'exposent de socket UDP, et `bedrock-protocol` est un

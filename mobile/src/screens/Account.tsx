@@ -3,6 +3,8 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-na
 import { BridgeClient, BridgeError, BridgeStatus } from '../api';
 import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
+import { BedrockServerInfo, parseEndpoint, pingBedrockServer } from '../bedrock/ping';
+import { createUdpSocket } from '../bedrock/udp';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
 import { loadServerUrl, saveServerUrl } from '../storage';
@@ -26,6 +28,7 @@ export function AccountScreen() {
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [joinMessage, setJoinMessage] = useState<string | null>(null);
+  const [probe, setProbe] = useState<{ realm: string; info: BedrockServerInfo } | null>(null);
   const deadline = useRef(0);
   const polling = useRef(false);
 
@@ -147,6 +150,34 @@ export function AccountScreen() {
     }
   };
 
+  /** Ping RakNet envoyé par le téléphone : prouve que le Realm répond en UDP. */
+  const probeRealm = async (realm: Realm) => {
+    setProbe(null);
+    setRealmError(null);
+    setJoinMessage(null);
+    try {
+      const fresh = await accountStore.fresh();
+      const address = await realms.joinAddress(fresh, realm);
+      const endpoint = parseEndpoint(address);
+      const socket = createUdpSocket();
+      await socket.bind();
+      try {
+        const info = await pingBedrockServer(socket, endpoint.host, endpoint.port);
+        setProbe({ realm: `${realm.name} (${address})`, info });
+      } finally {
+        socket.close();
+      }
+    } catch (failure) {
+      setRealmError(
+        failure instanceof RealmsError || failure instanceof AuthError
+          ? failure.message
+          : failure instanceof Error
+            ? failure.message
+            : 'Realm injoignable en UDP',
+      );
+    }
+  };
+
   const applyBridge = async () => {
     const trimmed = bridgeDraft.trim().replace(/\/$/, '');
     setBridgeUrl(trimmed);
@@ -200,15 +231,33 @@ export function AccountScreen() {
                 {realm.state} · {realm.playerCount}/{realm.maxPlayers} · id {realm.id}
               </Text>
             </View>
-            <Pressable
-              onPress={() => playOnRealm(realm)}
-              style={[styles.playButton, !RealmsClient.isJoinable(realm) && { opacity: 0.4 }]}
-            >
-              <Text style={styles.playText}>Jouer</Text>
-            </Pressable>
+            <View style={styles.actions}>
+              <Pressable onPress={() => probeRealm(realm)} style={styles.probeButton}>
+                <Text style={styles.probeText}>Tester</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => playOnRealm(realm)}
+                style={[styles.playButton, !RealmsClient.isJoinable(realm) && { opacity: 0.4 }]}
+              >
+                <Text style={styles.playText}>Jouer</Text>
+              </Pressable>
+            </View>
           </View>
         ))}
         <ErrorText>{realmError}</ErrorText>
+        {probe ? (
+          <View style={styles.probeBox}>
+            <Text style={styles.probeTitle}>Réponse UDP · {probe.realm}</Text>
+            <Text style={styles.probeLine}>
+              {probe.info.motd} · {probe.info.version} (protocole {probe.info.protocolVersion}) ·{' '}
+              {probe.info.playersOnline}/{probe.info.playersMax}
+            </Text>
+            <Text style={styles.probeHint}>
+              RakNet répond depuis cet appareil. La couche de jeu Bedrock (connexion chiffrée) reste à
+              brancher sur ce transport.
+            </Text>
+          </View>
+        ) : null}
         {joinMessage ? <Text style={styles.ok}>{joinMessage}</Text> : null}
       </Card>
 
@@ -289,4 +338,23 @@ const styles = StyleSheet.create({
   },
   playText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
   ok: { color: colors.success, fontSize: 13 },
+  actions: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  probeButton: {
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceAlt,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  probeText: { color: colors.text, fontSize: 13 },
+  probeBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.sm,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  probeTitle: { color: colors.muted, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.6 },
+  probeLine: { color: colors.text, fontSize: 14 },
+  probeHint: { color: colors.muted, fontSize: 12 },
 });

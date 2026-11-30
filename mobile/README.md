@@ -22,6 +22,20 @@ Onglet **Partie** : serveur Java en `online-mode=false`, le socket part du
 téléphone. Onglet **Realms** : connexion Microsoft par code d'appareil, liste des
 Realms Bedrock du compte, et « Jouer » qui envoie l'identifiant du Realm au pont.
 
+### Ce que le téléphone fait déjà tout seul
+
+Le transport UDP est embarqué (`react-native-udp` + `src/bedrock/udp.native.ts`) et
+le paquet de découverte RakNet est implémenté (`src/bedrock/ping.ts`) : le bouton
+**Tester** d'un Realm résout son adresse via Realms, envoie un `Unconnected Ping`
+**depuis le téléphone** et affiche l'annonce du serveur (MOTD, version, protocole,
+joueurs). C'est la preuve que l'appareil parle bien UDP à un Realm.
+
+Ce qui reste pour jouer sans pont : la connexion RakNet (fiabilité, ACK, ordre,
+fragments), puis le login Bedrock (chaîne JWT signée ES384, échange de clés
+X25519, AES-256-GCM) et les paquets de jeu. Ces couches demandent un vrai serveur
+Bedrock pour être validées ; elles ne sont pas encore écrites, et l'app le dit au
+lieu de faire semblant.
+
 ### Pourquoi Bedrock passe par un pont
 
 Un Realm Bedrock parle **RakNet en UDP**, plus une couche Bedrock chiffrée ; ni
@@ -112,6 +126,8 @@ produisent des binaires installables — sans secret, sans compte développeur.
 * **session** — le client TypeScript se connecte au faux serveur Python du
   dépôt, parle, mine trois blocs, et l'agent joue seul (il mine et parle sans
   intervention) ;
+- **bedrock** — ping RakNet réellement envoyé à un serveur UDP local (annonce
+  MCPE, magic, guid, expiration) ;
 - **auth** — le flux Microsoft et les Realms Bedrock tournent contre un vrai
   serveur HTTP local : client public et scope, code d'appareil, attente, échange
   XBL puis XSTS (audience Bedrock vérifiée), code expiré, absence de profil Xbox,
@@ -128,6 +144,7 @@ mobile/
 │   └── silence.wav            boucle de silence pour le maintien en vie
 ├── src/
 │   ├── auth/                  Microsoft (code d'appareil), Realms Bedrock, jetons
+│   ├── bedrock/               transport UDP, découverte RakNet (ping/pong)
 │   ├── brain/                 CharLM, BM25, esprit, répliques (port de Swift)
 │   ├── mc/                    protocole, client Java, agent autonome
 │   ├── device/                session locale, compte, socket natif, maintien en vie
