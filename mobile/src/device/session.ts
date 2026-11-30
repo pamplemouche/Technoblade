@@ -11,6 +11,7 @@ import { voiceLine } from "../brain/voice";
 import { AgentLogEntry, BotAgent } from "../mc/agent";
 import { JavaClient, Vec3 } from "../mc/client";
 import { SUPPORTED_VERSIONS, profileForVersion } from "../mc/protocol";
+import { startBackgroundSession, stopBackgroundSession } from "./background";
 import { openTcpTransport } from "./tcpTransport";
 
 export interface InstanceConfig {
@@ -193,6 +194,15 @@ export class LocalSession {
     }
 
     this.state = "playing";
+    if (this.config.background) {
+      // Sans ce maintien, iOS suspend le processus et le socket meurt.
+      const status = await startBackgroundSession();
+      this.append({
+        at: Date.now(),
+        kind: "info",
+        text: status.keepAwake || status.audioLoop ? "Maintien en vie actif" : "Maintien en vie indisponible"
+      });
+    }
     const agent = new BotAgent({
       client,
       mind: getMind(),
@@ -208,6 +218,7 @@ export class LocalSession {
     this.agent = null;
     this.client?.disconnect();
     this.client = null;
+    await stopBackgroundSession();
     this.state = "idle";
     this.position = null;
     this.health = 20;
