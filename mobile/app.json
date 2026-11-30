@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "TechnoBlade",
+    "slug": "technoblade",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "technoblade",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0F1115",
+    "splash": { "backgroundColor": "#0F1115" },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.technoblade.app"
+    },
+    "android": {
+      "package": "dev.technoblade.app",
+      "adaptiveIcon": { "backgroundColor": "#0F1115" }
+    },
+    "web": { "bundler": "metro" }
+  }
+}

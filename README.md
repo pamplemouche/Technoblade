@@ -22,7 +22,12 @@ répondre au chat du serveur.
 | `TechnoHeadless` | Exécutable `technoblade` : démonstration, chat et jeu autonome sans interface |
 | `tools/ingest_youtube.py` | Apprentissage du style à partir des sous-titres YouTube, avec traduction française |
 | `tools/mineflayer-bridge.js` | Pont Node/Mineflayer pour une autonomie complète (inventaire, pathfinding) |
-| `.github/workflows/build.yml` | Compilation + tests + `.app` empaquetée sur runner macOS |
+| `TechnoMind` | Réseau de neurones (modèle de langage caractère par caractère) + index wiki BM25 |
+| `technomind` | Exécutable : entraînement, questions au wiki, évaluation |
+| `TechnoServerKit` / `technoserver` | API HTTP locale pour l'app mobile : compte Microsoft, Realms, instructions |
+| `mobile/` | Application iPhone **et** Android (Expo / React Native / TypeScript) |
+| `tools/build_knowledge.py` | Collecte du wiki Minecraft français et construction du corpus d'entraînement |
+| `.github/workflows/build.yml` | Compilation + tests + `.app`, bundles iOS/Android, APK (optionnel) |
 
 ## Démarrage rapide
 
@@ -30,9 +35,11 @@ Prérequis : macOS 13+ et Xcode 15+ (ou Swift 5.9+). Sur Linux, tout compile et
 tous les tests passent, sauf l'interface graphique.
 
 ```bash
-swift build            # compile tout
-swift test             # 39 tests : protocole, monde, pathfinding, voix, agent
+swift build                  # compile tout
+swift test                   # 76 tests : protocole, monde, pathfinding, voix, agent, esprit, serveur
 swift run technoblade --demo
+swift run technomind eval    # l'esprit répond à sept questions du wiki
+swift run technoserver       # API locale pour l'app mobile (port 8787)
 ```
 
 ### Lancer l'application
@@ -95,6 +102,93 @@ droits des ayants droit.
 Pour embarquer le corpus obtenu dans l'application, remplacez
 `Sources/TechnoCore/Resources/corpus.json` par le fichier produit, ou chargez-le
 depuis l'onglet « Modèle ».
+
+## L'esprit : un réseau de neurones nourri au wiki Minecraft
+
+Le bot a deux cerveaux, et ils ne font pas le même travail.
+
+| Brique | Fichier | Rôle |
+| --- | --- | --- |
+| Réseau de neurones | `Sources/TechnoMind/CharLM.swift` | Modèle de langage **caractère par caractère**, écrit à la main (rétropropagation + Adam, sans dépendance) : il apprend la **forme** des phrases |
+| Base de connaissances | `Sources/TechnoMind/BM25.swift` | Index BM25 sur les fiches du wiki : il fournit les **faits** |
+| Chef d'orchestre | `Sources/TechnoMind/Mind.swift` | Choisit la fiche, la phrase, et décide de citer le wiki ou de laisser parler le réseau |
+
+Chiffres du modèle embarqué (`Sources/TechnoMind/Resources/mind.json`, 156 Ko) :
+
+- 29 418 paramètres : contexte de 8 caractères, plongement de 24, couche cachée
+  tanh de 96, 90 symboles connus ;
+- entraîné 6 000 pas sur 431 205 caractères, perte **4,50 → 1,93** en 36 s ;
+- 727 fiches wiki (446 Ko) : 46 relues à la main, 681 tirées de 87 pages du wiki
+  Minecraft français.
+
+Une réponse sourcée ressemble à ceci :
+
+```
+D'après le wiki « Pioche en diamant » : Trois diamants et deux bâtons donnent une pioche en diamant.
+```
+
+Le champ `source` vaut `knowledge` (wiki), `model` (réseau seul) ou `fallback`.
+L'app mobile affiche cette étiquette, pour qu'on sache toujours d'où vient la phrase.
+
+### Reconstruire l'esprit
+
+```bash
+# 1. récupérer le wiki (réseau) — ou vérifier le format hors ligne
+python3 tools/build_knowledge.py --fetch
+python3 tools/build_knowledge.py --selftest
+
+# 2. ré-entraîner le réseau sur le corpus reconstruit
+swift build -c release --product technomind
+.build/release/technomind train --steps 6000 --out Sources/TechnoMind/Resources/mind.json
+
+# 3. vérifier
+swift run technomind eval
+```
+
+`tools/build_knowledge.py` fusionne deux sources : `tools/curated_wiki.jsonl`
+(fiches françaises vérifiées) et `tools/fetched_wiki.jsonl` (pages du wiki, texte
+brut, découpé en fragments de 700 caractères sur des frontières de phrase). Les
+fiches vérifiées gagnent en cas de doublon de titre.
+
+### Ce que cette IA n'est pas
+
+C'est un hommage, pas un grand modèle de langage : 29 000 paramètres ne
+comprennent rien. Le réseau donne le rythme et l'orthographe, le wiki donne les
+recettes et les couches. Le jeu, lui, reste décidé par `AgentBrain` et le
+pathfinding : l'esprit ne rend pas le bot meilleur à Minecraft, il rend ses
+réponses plus justes et ses phrases plus crédibles.
+
+## L'app iPhone et Android
+
+`mobile/` est une application **Expo / React Native / TypeScript** unique, qui
+tourne sur iPhone, Android et dans un navigateur. Elle ne parle jamais
+directement à Microsoft ni à Minecraft : elle envoie des ordres au `technoserver`
+qui tourne sur l'ordinateur.
+
+```bash
+swift run technoserver --port 8787     # 1. le serveur
+cd mobile && npm install && npx expo start   # 2. l'app (Expo Go ou émulateur)
+```
+
+Quatre onglets :
+
+1. **Instructions** — discussion avec l'esprit. Chaque réponse affiche sa source
+   (`wiki`, `réseau`, `repli`) et les fiches citées.
+2. **Compte** — connexion Microsoft par **code d'appareil** : l'app affiche un
+   code, vous le saisissez sur `microsoft.com/link`, le serveur garde le jeton
+   (fichier `~/.technoblade/account.json`, permissions `0600`). Aucun mot de passe
+   ne transite par l'application.
+3. **Realm** — liste des Realms du compte, choix du royaume, démarrage du bot ;
+   un serveur Java classique se donne en adresse libre.
+4. **Statut** — état du bot, du compte, de l'esprit, et le journal en direct.
+
+> **Realms Bedrock, honnêtement.** Le serveur résout bien l'adresse d'un Realm
+> (`GET /realms` puis `/join`), mais jouer en Bedrock demande le protocole RakNet
+> chiffré. `technoserver` répond alors une erreur explicite (`bedrock_realms:
+> false`, raison affichée dans l'app) au lieu de faire semblant. Le pont
+> gophertunnel est le prochain morceau ; le jeu Java, lui, fonctionne déjà.
+
+Détails de compilation (Expo Go, APK, EAS, Xcode) : [mobile/README.md](mobile/README.md).
 
 ## Le modèle de langage (facultatif)
 
@@ -182,7 +276,7 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
 
 ## Intégration continue
 
-`.github/workflows/build.yml` lance trois tâches :
+`.github/workflows/build.yml` lance cinq tâches :
 
 - **core-linux** (image `swift:6.2`) : `swift build`, `swift test`, **compilation
   de l'application macOS, vues SwiftUI comprises** (voir ci-dessous), démonstration
@@ -194,7 +288,18 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
   `ENABLE_MACOS_RUNNER=true` (Settings → Secrets and variables → Actions →
   Variables), à un runner auto-hébergé via `MACOS_RUNNER`, ou à
   `bash Scripts/package_app.sh` sur un Mac ;
-- **corpus** : validation des JSON, du `Info.plist` et du script Node.
+- **corpus** : validation des JSON, du `Info.plist`, des scripts Python et Node,
+  auto-test de la base de connaissances, présence et taille du modèle et du wiki ;
+- **mobile** : `npm ci`, `tsc --noEmit`, puis `expo export` — les bundles **iOS et
+  Android** sont réellement compilés par Metro, plus une version web ; les bundles
+  sont publiés en artefact ;
+- **mobile-android** : `expo prebuild` + Gradle pour produire un APK debug.
+  Désactivé par défaut (SDK Android, ~10 min) : activez-le avec la variable de
+  dépôt `ENABLE_ANDROID_BUILD=true`.
+
+La tâche `core-linux` vérifie en plus que l'esprit répond (`technomind eval`) et
+que le serveur mobile répond sur `/health`, `/status`, `/instructions`, et refuse
+`/realms` sans compte (401).
 
 ### Comment les vues compilent sans Mac
 

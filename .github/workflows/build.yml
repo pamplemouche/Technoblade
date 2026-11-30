@@ -40,6 +40,33 @@ jobs:
       - name: Démonstration de la voix française
         run: swift run technoblade --demo
 
+      # Le réseau de neurones et l'index wiki sont embarqués : la CI vérifie
+      # qu'ils répondent vraiment, pas seulement qu'ils compilent.
+      - name: Esprit — réponses ancrées dans le wiki
+        run: |
+          swift run technomind eval | tee /tmp/mind.log
+          grep -q "réponses ancrées dans le wiki" /tmp/mind.log
+          ! grep -q "0/[0-9]* réponses" /tmp/mind.log
+
+      - name: Serveur mobile — fumée HTTP
+        run: |
+          swift run technoserver --port 8791 > /tmp/technoserver.log 2>&1 &
+          SERVER_PID=$!
+          for attempt in $(seq 1 40); do
+            curl -sf http://127.0.0.1:8791/health > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8791/health | grep -q '"ok":true'
+          curl -sf http://127.0.0.1:8791/status | grep -q '"state":"stopped"'
+          curl -sf -X POST http://127.0.0.1:8791/instructions \
+            -H 'content-type: application/json' \
+            -d '{"text":"À quelle couche est le diamant ?"}' | tee /tmp/answer.json
+          grep -q '"source":"knowledge"' /tmp/answer.json
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/realms)
+          test "$code" = "401"
+          kill $SERVER_PID || true
+          cat /tmp/technoserver.log
+
       - name: Auto-test de l'outil YouTube
         run: python3 tools/ingest_youtube.py --selftest
 
@@ -135,5 +162,101 @@ jobs:
 
       - name: Les outils Python sont valides
         run: |
-          python3 -m py_compile tools/ingest_youtube.py tools/fake_minecraft_server.py
+          python3 -m py_compile tools/ingest_youtube.py tools/fake_minecraft_server.py tools/build_knowledge.py
           echo "outils Python OK"
+
+      - name: Base de connaissances cohérente
+        run: python3 tools/build_knowledge.py --selftest
+
+      - name: Le modèle et le wiki sont présents
+        run: |
+          test -s Sources/TechnoMind/Resources/mind.json
+          test -s Sources/TechnoMind/Resources/wiki.jsonl
+          python3 - <<'PY'
+          import json, pathlib
+          model = json.loads(pathlib.Path("Sources/TechnoMind/Resources/mind.json").read_text())
+          chunks = [json.loads(line) for line in pathlib.Path("Sources/TechnoMind/Resources/wiki.jsonl").read_text().splitlines() if line.strip()]
+          print(f"modèle : {model['config']['contextLength']} caractères de contexte, {len(model['vocabulary']['characters'])} caractères connus")
+          print(f"wiki : {len(chunks)} fiches")
+          assert len(chunks) >= 40
+          PY
+
+  mobile:
+    name: App mobile (TypeScript, bundles iOS/Android/web)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Installation
+        run: npm ci --no-audit --no-fund
+
+      - name: Vérification des types
+        run: npx tsc --noEmit
+
+      # `expo export` compile réellement l'app (Metro + Hermes) pour les deux
+      # plateformes : c'est le contrôle « ça compile » sans Xcode ni SDK Android.
+      - name: Bundles iOS et Android
+        run: npx expo export --platform ios --platform android --output-dir dist-native
+
+      - name: Version web (utilisable depuis un navigateur)
+        run: npx expo export --platform web --output-dir dist-web
+
+      - name: Archive des bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: technoblade-mobile-bundles
+          path: mobile/dist-native
+          if-no-files-found: error
+
+  mobile-android:
+    name: APK Android (signé en debug)
+    # `expo prebuild` + Gradle demande le SDK Android et ~10 minutes : le job
+    # reste désactivé par défaut. Activez-le avec la variable de dépôt
+    # ENABLE_ANDROID_BUILD=true (Settings > Secrets and variables > Actions >
+    # Variables), ou lancez `cd mobile && npx expo run:android` en local.
+    if: vars.ENABLE_ANDROID_BUILD == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Installation
+        run: npm ci --no-audit --no-fund
+
+      - name: Projet Android natif
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Compilation de l'APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Archive de l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: technoblade-android-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
