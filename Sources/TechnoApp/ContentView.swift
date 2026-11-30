@@ -1,8 +1,12 @@
 import Foundation
 import TechnoCore
 
-#if canImport(SwiftUI) && os(macOS)
+#if canImport(SwiftUI) || canImport(SwiftUIShim)
+#if canImport(SwiftUI)
 import SwiftUI
+#else
+import SwiftUIShim
+#endif
 
 enum AppSection: String, CaseIterable, Identifiable {
     case chat = "Discussion"

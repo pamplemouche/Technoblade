@@ -184,16 +184,31 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
 
 `.github/workflows/build.yml` lance trois tâches :
 
-- **core-linux** (image `swift:6.2`) : `swift build`, `swift test`, démonstration
-  de la voix, auto-test de l'outil YouTube ;
-- **macos-app** (`macos-14`) : compilation release, tests, assemblage de
-  `Technoblade.app`, vérification du bundle et publication de `Technoblade.zip`
-  comme artefact téléchargeable. Les minutes de runner macOS ne sont pas incluses
-  pour les dépôts privés : ce job est donc **désactivé par défaut**. Définissez la
-  variable de dépôt `ENABLE_MACOS_RUNNER=true` (Settings → Secrets and variables →
-  Actions → Variables) pour l'activer, ou lancez `bash Scripts/package_app.sh` sur
-  un Mac ;
+- **core-linux** (image `swift:6.2`) : `swift build`, `swift test`, **compilation
+  de l'application macOS, vues SwiftUI comprises** (voir ci-dessous), démonstration
+  de la voix, auto-test de l'outil YouTube, session autonome contre le faux serveur ;
+- **app-macos** : ce que Linux ne peut pas faire — vrai SwiftUI, compilation
+  `-c release`, assemblage de `Technoblade.app` signé et `Technoblade.zip` en
+  artefact. Les runners macOS ne sont pas attribués aux dépôts privés sans minutes
+  macOS : le job est **conditionné** à la variable de dépôt
+  `ENABLE_MACOS_RUNNER=true` (Settings → Secrets and variables → Actions →
+  Variables), à un runner auto-hébergé via `MACOS_RUNNER`, ou à
+  `bash Scripts/package_app.sh` sur un Mac ;
 - **corpus** : validation des JSON, du `Info.plist` et du script Node.
+
+### Comment les vues compilent sans Mac
+
+`Sources/SwiftUIShim` est une réimplémentation minimale de l'API SwiftUI utilisée
+par l'app (`View`, `ViewBuilder`, `Binding`, `@State`, `@StateObject`, `Form`,
+`List`, `NavigationSplitView`, modificateurs…). `Package.swift` ne la donne comme
+dépendance à `TechnoApp` que **sous Linux** ; sur macOS, c'est le vrai framework
+qui est importé.
+
+Résultat : la CI compile et lie l'exécutable `TechnoBlade` à chaque push, donc une
+vue cassée fait échouer la CI. Le shim ne rend rien et ne remplace pas macOS : il
+vérifie les types, pas le rendu, et le job `app-macos` reste la référence pour le
+vrai SwiftUI. Sur Linux, lancer `swift run TechnoBlade` affiche un message qui
+renvoie vers l'exécutable `technoblade`.
 
 ## Structure
 
@@ -208,6 +223,7 @@ Sources/
     Agent/     cerveau, compétences, boucle autonome, pont Mineflayer
     Resources/ corpus.json, persona_fr.md, blocks.json
   TechnoApp/      application SwiftUI macOS
+  SwiftUIShim/    sous-ensemble de SwiftUI pour compiler les vues sous Linux
   TechnoHeadless/ exécutable en ligne de commande
 Tests/TechnoCoreTests/
 tools/            ingest_youtube.py, mineflayer-bridge.js
