@@ -194,16 +194,29 @@ chaque appareil lance **sa propre instance** (identifiant et journal locaux).
 cd mobile && npm install && npx expo start   # Expo Go, ou npm run android / ios
 ```
 
-Aucun serveur intermédiaire : le socket part du téléphone vers **votre** serveur
-Minecraft (login hors-ligne, donc `online-mode=false`). Trois onglets :
+Serveur **Java** : aucun serveur intermédiaire, le socket part du téléphone vers
+le vôtre (login hors-ligne, donc `online-mode=false`). Quatre onglets :
 
 1. **Partie** — adresse, port, pseudo, version (1.21.4 / 1.21.1 / 1.20.4), puis
    *Lancer le bot sur cet appareil*. Tableau de bord (vie, faim, position,
    action), ordres rapides, journal de session.
-2. **Esprit** — questions au cerveau embarqué, réponses identiques à celles du
+2. **Realms** — compte Microsoft par **code d'appareil** (le code s'affiche dans
+   l'app, validation sur `microsoft.com/link`), jetons dans le Keychain/Keystore,
+   liste des Realms **Bedrock** avec état et joueurs, puis « Jouer ».
+3. **Esprit** — questions au cerveau embarqué, réponses identiques à celles du
    cœur Swift, sans réseau.
-3. **Appareil** — identifiant de l'installation, nom de l'instance, maintien en
+4. **Appareil** — identifiant de l'installation, nom de l'instance, maintien en
    vie (écran + audio d'arrière-plan), limites d'usage.
+
+### Realms Bedrock : le téléphone décide, le pont connecte
+
+Un Realm Bedrock parle **RakNet en UDP** avec une couche Bedrock chiffrée ; ni
+React Native ni Expo n'exposent de socket UDP, et `bedrock-protocol` est un
+module Node. Le flux est donc : l'app se connecte au compte Microsoft (même
+chaîne que `Auth.swift` — Xbox Live puis XSTS d'audience
+`https://pocket.realms.minecraft.net/`), liste les Realms du compte et envoie
+`{"realm_id": "…"}` à `technoserver`, qui exécute la connexion RakNet via
+`tools/bedrock-bridge.js`. L'adresse du pont se règle dans l'onglet Realms.
 
 Le port TypeScript est fidèle au cœur : `src/brain/` reprend `CharLM`, `BM25` et
 `Mind`, `src/mc/` reprend `MinecraftClient` et `AgentBrain`. `npm test` vérifie
@@ -370,9 +383,10 @@ installation sur un iPhone ; l'APK s'installe directement.
 - **corpus** : validation des JSON, du `Info.plist`, des scripts Python et Node,
   auto-test de la base de connaissances, présence et taille du modèle et du wiki ;
 - **mobile** : `npm ci`, `tsc --noEmit`, `npm test` (esprit, protocole, session
-  contre le faux serveur), puis `expo export` — les bundles **iOS et Android**
-  sont réellement compilés par Metro, plus une version web ; les bundles sont
-  publiés en artefact ;
+  contre le faux serveur, et connexion Microsoft/Realms contre un serveur HTTP
+  local), puis `expo export` — les bundles **iOS et Android** sont réellement
+  compilés par Metro, plus une version web ; les bundles sont publiés en
+  artefact ;
 - **pont Bedrock** : `node tools/bedrock-bridge-test.js` rejoue le protocole du
   pont avec un faux module `bedrock-protocol` (18 événements, aucun réseau) ;
 - **console** : `node tools/verify-console.mjs` (fichiers, CSP, syntaxe).

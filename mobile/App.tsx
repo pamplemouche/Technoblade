@@ -2,15 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { getMind } from './src/brain';
 import { LocalSession, SessionSnapshot } from './src/device/session';
+import { AccountScreen } from './src/screens/Account';
 import { DeviceScreen } from './src/screens/Device';
 import { MindScreen } from './src/screens/Mind';
 import { PlayScreen } from './src/screens/Play';
 import { colors, spacing } from './src/theme';
 
-type Tab = 'play' | 'mind' | 'device';
+type Tab = 'play' | 'account' | 'mind' | 'device';
 
 const tabs: { key: Tab; label: string; icon: string }[] = [
   { key: 'play', label: 'Partie', icon: '⛏' },
+  { key: 'account', label: 'Realms', icon: '🌍' },
   { key: 'mind', label: 'Esprit', icon: '🧠' },
   { key: 'device', label: 'Appareil', icon: '📱' }
 ];
@@ -67,6 +69,7 @@ export default function App() {
 
       <View style={styles.body}>
         {tab === 'play' ? <PlayScreen session={session} snapshot={snapshot} /> : null}
+        {tab === 'account' ? <AccountScreen /> : null}
         {tab === 'mind' ? <MindScreen session={session} parameters={parameters} /> : null}
         {tab === 'device' ? <DeviceScreen session={session} snapshot={snapshot} /> : null}
       </View>

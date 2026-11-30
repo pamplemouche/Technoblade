@@ -51,8 +51,8 @@ export function PlayScreen({ session, snapshot }: { session: LocalSession; snaps
           <Badge label={stateLabel[snapshot.state]} tone={stateTone[snapshot.state]} />
         </View>
         <Body muted>
-          Ce bot tourne sur cet appareil, avec son propre identifiant. Aucun serveur intermédiaire :
-          le socket va directement à votre serveur Minecraft (Java, hors-ligne ou en ligne).
+          Ce bot tourne sur cet appareil, avec son propre identifiant. Le socket va directement à
+          votre serveur Minecraft Java. Pour un Realm Bedrock, passez par l’onglet Realms.
         </Body>
 
         <View style={styles.inline}>

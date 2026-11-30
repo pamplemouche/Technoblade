@@ -11,12 +11,25 @@ téléphone (mobile/)  ──socket TCP──▶  serveur Minecraft Java (le vô
    └── agent    : mine, se déplace, parle, réagit à la vie et à la faim
 ```
 
-## Pourquoi hors-ligne plutôt qu'un compte Microsoft
+## Deux façons de rejoindre une partie
 
-Le protocole « hors-ligne » ne demande ni compte ni jeton : le bot choisit un
-pseudo et se connecte. Il faut donc un serveur configuré avec
-`online-mode=false` — le vôtre, en réseau local ou hébergé. C'est aussi ce qui
-rend l'application autonome : rien à installer ailleurs, rien à synchroniser.
+| Type de serveur | Compte | Qui se connecte |
+| --- | --- | --- |
+| Serveur **Java** (le vôtre) | aucun, login hors-ligne | l'application seule |
+| **Realm Bedrock** | Microsoft, connecté dans l'app | le pont `technoserver` sur le Wi-Fi |
+
+Onglet **Partie** : serveur Java en `online-mode=false`, le socket part du
+téléphone. Onglet **Realms** : connexion Microsoft par code d'appareil, liste des
+Realms Bedrock du compte, et « Jouer » qui envoie l'identifiant du Realm au pont.
+
+### Pourquoi Bedrock passe par un pont
+
+Un Realm Bedrock parle **RakNet en UDP**, plus une couche Bedrock chiffrée ; ni
+React Native ni Expo ne fournissent de socket UDP, et `bedrock-protocol` (le
+module qui sait le faire) est un module Node. Le téléphone garde donc ce qu'il
+fait le mieux — le compte Microsoft, la liste et le choix du Realm — et le pont
+`swift run technoserver` exécute la connexion RakNet sur l'ordinateur du même
+Wi-Fi. Détail du pont : [`../tools/bedrock-bridge.js`](../tools/bedrock-bridge.js).
 
 ## Démarrer
 
@@ -34,14 +47,28 @@ Dans l'onglet **Partie**, saisissez l'adresse de votre serveur
 bot sur cet appareil*. L'onglet **Esprit** répond aux questions sans réseau,
 l'onglet **Appareil** montre l'identifiant de l'instance et le maintien en vie.
 
-## Les trois onglets
+## Les quatre onglets
 
-1. **Partie** — connexion, tableau de bord (vie, faim, position, action),
-   ordres rapides (marcher / miner / attendre) et journal de la session.
-2. **Esprit** — questions au cerveau embarqué. Les réponses sourcées citent la
+1. **Partie** — serveur Java : connexion, tableau de bord (vie, faim, position,
+   action), ordres rapides (marcher / miner / attendre) et journal.
+2. **Realms** — compte Microsoft par code d'appareil (le code s'affiche dans
+   l'app, la validation se fait sur microsoft.com/link), liste des Realms
+   Bedrock avec leur état et leurs joueurs, « Jouer » via le pont, adresse du
+   pont et son état.
+3. **Esprit** — questions au cerveau embarqué. Les réponses sourcées citent la
    fiche du wiki ; hors du wiki, c'est le réseau qui brode.
-3. **Appareil** — identifiant propre à l'installation, nom de l'instance,
+4. **Appareil** — identifiant propre à l'installation, nom de l'instance,
    maintien en vie, limites d'usage.
+
+### Compte Microsoft : ce qui est stocké
+
+Le flux est identique à celui du serveur Swift (`Auth.swift`) : jeton Microsoft
+(scope `service::user.auth.xboxlive.com::MBI_SSL`), puis Xbox Live, puis XSTS
+avec l'audience `https://pocket.realms.minecraft.net/` — c'est cette audience qui
+ouvre l'API des Realms Bedrock. Le jeton XSTS et le jeton de rafraîchissement
+sont rangés par `expo-secure-store` (Keychain iOS, Keystore Android), jamais en
+clair dans AsyncStorage. Ils expirent en ~12 h et sont renouvelés sans redemander
+de code.
 
 ## Maintien en vie (iOS et Android)
 
@@ -84,7 +111,11 @@ produisent des binaires installables — sans secret, sans compte développeur.
   composants de chat, trames compressées livrées octet par octet ;
 * **session** — le client TypeScript se connecte au faux serveur Python du
   dépôt, parle, mine trois blocs, et l'agent joue seul (il mine et parle sans
-  intervention).
+  intervention) ;
+- **auth** — le flux Microsoft et les Realms Bedrock tournent contre un vrai
+  serveur HTTP local : client public et scope, code d'appareil, attente, échange
+  XBL puis XSTS (audience Bedrock vérifiée), code expiré, absence de profil Xbox,
+  renouvellement, liste des Realms, adresse de jointure, Realm fermé, 401.
 
 ## Structure
 
@@ -96,10 +127,11 @@ mobile/
 │   ├── wiki.json              1 000 fiches du wiki Minecraft
 │   └── silence.wav            boucle de silence pour le maintien en vie
 ├── src/
+│   ├── auth/                  Microsoft (code d'appareil), Realms Bedrock, jetons
 │   ├── brain/                 CharLM, BM25, esprit, répliques (port de Swift)
 │   ├── mc/                    protocole, client Java, agent autonome
-│   ├── device/                session locale, socket natif, maintien en vie
-│   ├── screens/               Partie, Esprit, Appareil
+│   ├── device/                session locale, compte, socket natif, maintien en vie
+│   ├── screens/               Partie, Realms, Esprit, Appareil
 │   ├── components/ui.tsx      cartes, boutons, champs, badges
 │   └── theme.ts               couleurs et espacements
 └── tests/                     Vitest : esprit, protocole, session de bout en bout

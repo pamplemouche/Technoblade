@@ -37,7 +37,8 @@
       "bundler": "metro"
     },
     "plugins": [
-      "expo-audio"
+      "expo-audio",
+      "expo-secure-store"
     ]
   }
 }
