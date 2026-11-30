@@ -1,6 +1,8 @@
 name: macos-probe
 on:
-  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/macos-probe.yml
 jobs:
   probe:
     runs-on: macos-14
