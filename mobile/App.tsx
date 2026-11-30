@@ -1,71 +1,41 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  SafeAreaView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { ApiError, Status, TechnoClient } from './src/api';
-import { AccountScreen } from './src/screens/Account';
-import { InstructionsScreen } from './src/screens/Instructions';
-import { RealmsScreen } from './src/screens/Realms';
-import { StatusScreen } from './src/screens/Status';
-import { loadServerUrl, saveServerUrl } from './src/storage';
-import { colors, radius, spacing } from './src/theme';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { getMind } from './src/brain';
+import { LocalSession, SessionSnapshot } from './src/device/session';
+import { DeviceScreen } from './src/screens/Device';
+import { MindScreen } from './src/screens/Mind';
+import { PlayScreen } from './src/screens/Play';
+import { colors, spacing } from './src/theme';
 
-type Tab = 'instructions' | 'account' | 'realms' | 'status';
+type Tab = 'play' | 'mind' | 'device';
 
 const tabs: { key: Tab; label: string; icon: string }[] = [
-  { key: 'instructions', label: 'Instructions', icon: '💬' },
-  { key: 'account', label: 'Compte', icon: '🔑' },
-  { key: 'realms', label: 'Realm', icon: '🌍' },
-  { key: 'status', label: 'Statut', icon: '📡' },
+  { key: 'play', label: 'Partie', icon: '⛏' },
+  { key: 'mind', label: 'Esprit', icon: '🧠' },
+  { key: 'device', label: 'Appareil', icon: '📱' }
 ];
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('instructions');
-  const [serverUrl, setServerUrl] = useState<string | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [tab, setTab] = useState<Tab>('play');
+  const [session, setSession] = useState<LocalSession | null>(null);
+  const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
+  const [parameters, setParameters] = useState(0);
 
   useEffect(() => {
-    loadServerUrl().then(setServerUrl);
+    let alive = true;
+    LocalSession.create().then((created) => {
+      if (!alive) return;
+      setSession(created);
+      setSnapshot(created.snapshot());
+      created.subscribe(setSnapshot);
+    });
+    setParameters(getMind().parameterCount);
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  const client = useMemo(() => (serverUrl ? new TechnoClient(serverUrl) : null), [serverUrl]);
-
-  const refresh = useCallback(async () => {
-    if (!client) return;
-    setChecking(true);
-    try {
-      setStatus(await client.status());
-      setError(null);
-    } catch (failure) {
-      setStatus(null);
-      setError(failure instanceof ApiError ? failure.message : 'Serveur injoignable');
-    } finally {
-      setChecking(false);
-    }
-  }, [client]);
-
-  useEffect(() => {
-    refresh();
-    const interval = setInterval(refresh, 8000);
-    return () => clearInterval(interval);
-  }, [refresh]);
-
-  const updateServer = useCallback(async (value: string) => {
-    const trimmed = value.trim().replace(/\/$/, '');
-    setServerUrl(trimmed);
-    await saveServerUrl(trimmed);
-  }, []);
-
-  if (!serverUrl || !client) {
+  if (!session || !snapshot) {
     return (
       <SafeAreaView style={styles.loading}>
         <ActivityIndicator color={colors.accent} />
@@ -73,37 +43,32 @@ export default function App() {
     );
   }
 
+  const subtitle =
+    snapshot.state === 'playing'
+      ? `en jeu · ${snapshot.config.host}`
+      : snapshot.state === 'connecting'
+        ? 'connexion…'
+        : snapshot.state === 'failed'
+          ? 'échec de connexion'
+          : 'prêt sur cet appareil';
+
   return (
     <SafeAreaView style={styles.root}>
       <StatusBar barStyle="light-content" backgroundColor={colors.background} />
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.title}>TechnoBlade</Text>
+          <Text style={styles.title}>{snapshot.config.name}</Text>
           <Text style={styles.subtitle} numberOfLines={1}>
-            {status?.auth.connected ? `Connecté : ${status.auth.gamertag}` : 'Compte non connecté'} ·{' '}
-            {status?.bot.state ?? 'hors ligne'}
+            {subtitle}
           </Text>
         </View>
-        <Pressable onPress={refresh} style={styles.pill} accessibilityRole="button">
-          {checking ? <ActivityIndicator size="small" color={colors.muted} /> : <Text style={styles.pillText}>↻</Text>}
-        </Pressable>
+        <View style={[styles.dot, { backgroundColor: snapshot.state === 'playing' ? colors.success : colors.border }]} />
       </View>
 
-      {error ? (
-        <View style={styles.banner}>
-          <Text style={styles.bannerText}>{error}</Text>
-          <Text style={styles.bannerHint}>
-            Le serveur tourne sur l'ordinateur : lance `technoserver` et vérifie l'adresse.
-          </Text>
-          <ServerField value={serverUrl} onSubmit={updateServer} />
-        </View>
-      ) : null}
-
       <View style={styles.body}>
-        {tab === 'instructions' ? <InstructionsScreen client={client} /> : null}
-        {tab === 'account' ? <AccountScreen client={client} status={status} refresh={refresh} /> : null}
-        {tab === 'realms' ? <RealmsScreen client={client} status={status} refresh={refresh} /> : null}
-        {tab === 'status' ? <StatusScreen client={client} status={status} refresh={refresh} /> : null}
+        {tab === 'play' ? <PlayScreen session={session} snapshot={snapshot} /> : null}
+        {tab === 'mind' ? <MindScreen session={session} parameters={parameters} /> : null}
+        {tab === 'device' ? <DeviceScreen session={session} snapshot={snapshot} /> : null}
       </View>
 
       <View style={styles.tabBar}>
@@ -117,34 +82,13 @@ export default function App() {
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
             >
-              <Text style={[styles.tabIcon, active && styles.tabTextActive]}>{item.icon}</Text>
+              <Text style={styles.tabIcon}>{item.icon}</Text>
               <Text style={[styles.tabText, active && styles.tabTextActive]}>{item.label}</Text>
             </Pressable>
           );
         })}
       </View>
     </SafeAreaView>
-  );
-}
-
-function ServerField({ value, onSubmit }: { value: string; onSubmit: (value: string) => void }) {
-  const [draft, setDraft] = useState(value);
-  return (
-    <View style={styles.serverRow}>
-      <TextInput
-        value={draft}
-        onChangeText={setDraft}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        placeholder="http://192.168.1.10:8787"
-        placeholderTextColor={colors.muted}
-        style={styles.serverInput}
-      />
-      <Pressable onPress={() => onSubmit(draft)} style={styles.pill}>
-        <Text style={styles.pillText}>OK</Text>
-      </Pressable>
-    </View>
   );
 }
 
@@ -158,54 +102,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.border
   },
-  title: { color: colors.text, fontSize: 22, fontWeight: '700', letterSpacing: 0.2 },
+  title: { color: colors.text, fontSize: 20, fontWeight: '700', letterSpacing: 0.2 },
   subtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  pill: {
-    minWidth: 40,
-    minHeight: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radius.sm,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  pillText: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  banner: {
-    margin: spacing.lg,
-    marginBottom: 0,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: '#331A18',
-    gap: spacing.sm,
-  },
-  bannerText: { color: colors.danger, fontSize: 13, fontWeight: '600' },
-  bannerHint: { color: colors.muted, fontSize: 12 },
-  serverRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
-  serverInput: {
-    flex: 1,
-    color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    minHeight: 40,
-  },
+  dot: { width: 10, height: 10, borderRadius: 5 },
   body: { flex: 1 },
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     backgroundColor: colors.surface,
-    paddingBottom: spacing.xs,
+    paddingBottom: spacing.xs
   },
   tab: { flex: 1, alignItems: 'center', paddingVertical: spacing.sm, gap: 2 },
   tabActive: { backgroundColor: colors.surfaceAlt },
-  tabIcon: { fontSize: 18, opacity: 0.6 },
+  tabIcon: { fontSize: 18 },
   tabText: { color: colors.muted, fontSize: 11 },
-  tabTextActive: { color: colors.text, opacity: 1, fontWeight: '600' },
+  tabTextActive: { color: colors.text, fontWeight: '600' }
 });

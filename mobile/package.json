@@ -9,19 +9,28 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "build:web": "expo export --platform web"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:web": "expo export --platform web --output-dir dist-web",
+    "build:native": "expo export --platform ios --platform android --output-dir dist-native"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~54.0.38",
+    "expo-audio": "~1.1.1",
+    "expo-keep-awake": "~15.0.8",
     "expo-status-bar": "~3.0.8",
+    "pako": "^2.2.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "react-native": "0.81.4",
+    "react-native-tcp-socket": "^6.4.3",
     "react-native-web": "~0.21.0"
   },
   "devDependencies": {
+    "@types/pako": "^2.0.4",
     "@types/react": "~19.1.10",
-    "typescript": "~5.9.2"
+    "typescript": "~5.9.2",
+    "vitest": "^2.1.9"
   }
 }

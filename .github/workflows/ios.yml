@@ -11,6 +11,10 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios.yml"
   workflow_dispatch:
 
 concurrency:
@@ -31,9 +35,13 @@ jobs:
 
       - name: Dépendances JavaScript
         working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: Types et tests
+        working-directory: mobile
         run: |
-          npm ci --no-audit --no-fund
           npx tsc --noEmit
+          npm test
 
       - name: Projet Xcode (Expo prebuild)
         working-directory: mobile

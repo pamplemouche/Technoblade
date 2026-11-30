@@ -186,26 +186,29 @@ réponses plus justes et ses phrases plus crédibles.
 ## L'app iPhone et Android
 
 `mobile/` est une application **Expo / React Native / TypeScript** unique, qui
-tourne sur iPhone, Android et dans un navigateur. Elle ne parle jamais
-directement à Microsoft ni à Minecraft : elle envoie des ordres au `technoserver`
-qui tourne sur l'ordinateur.
+tourne sur iPhone, Android et dans un navigateur. Elle **est** le bot : l'esprit
+(poids + wiki), le client Minecraft Java et l'agent autonome sont embarqués, et
+chaque appareil lance **sa propre instance** (identifiant et journal locaux).
 
 ```bash
-swift run technoserver --port 8787     # 1. le serveur
-cd mobile && npm install && npx expo start   # 2. l'app (Expo Go ou émulateur)
+cd mobile && npm install && npx expo start   # Expo Go, ou npm run android / ios
 ```
 
-Quatre onglets :
+Aucun serveur intermédiaire : le socket part du téléphone vers **votre** serveur
+Minecraft (login hors-ligne, donc `online-mode=false`). Trois onglets :
 
-1. **Instructions** — discussion avec l'esprit. Chaque réponse affiche sa source
-   (`wiki`, `réseau`, `repli`) et les fiches citées.
-2. **Compte** — connexion Microsoft par **code d'appareil** : l'app affiche un
-   code, vous le saisissez sur `microsoft.com/link`, le serveur garde le jeton
-   (fichier `~/.technoblade/account.json`, permissions `0600`). Aucun mot de passe
-   ne transite par l'application.
-3. **Realm** — liste des Realms du compte, choix du royaume, démarrage du bot ;
-   un serveur Java classique se donne en adresse libre.
-4. **Statut** — état du bot, du compte, de l'esprit, et le journal en direct.
+1. **Partie** — adresse, port, pseudo, version (1.21.4 / 1.21.1 / 1.20.4), puis
+   *Lancer le bot sur cet appareil*. Tableau de bord (vie, faim, position,
+   action), ordres rapides, journal de session.
+2. **Esprit** — questions au cerveau embarqué, réponses identiques à celles du
+   cœur Swift, sans réseau.
+3. **Appareil** — identifiant de l'installation, nom de l'instance, maintien en
+   vie (écran + audio d'arrière-plan), limites d'usage.
+
+Le port TypeScript est fidèle au cœur : `src/brain/` reprend `CharLM`, `BM25` et
+`Mind`, `src/mc/` reprend `MinecraftClient` et `AgentBrain`. `npm test` vérifie
+les deux (mêmes réponses, mêmes paquets) et joue une session complète contre le
+faux serveur du dépôt.
 
 > **Realms Bedrock : pont Node.** Le protocole Bedrock (RakNet chiffré) n'est pas
 > réécrit en Swift : `Sources/TechnoServerKit/BedrockBridge.swift` lance un petit
@@ -345,8 +348,8 @@ Cinq workflows :
 | --- | --- | --- |
 | `build.yml` | compilation Swift, tests, esprit, serveur, données | push, PR |
 | `console.yml` | vérifie puis déploie la console sur Cloudflare Pages | `console/**` |
-| `ios.yml` | `expo prebuild` + Xcode → **.ipa non signé** | `mobile/**` |
-| `android.yml` | `expo prebuild` + Gradle → **APK debug** | `mobile/**` |
+| `ios.yml` | `expo prebuild` + Xcode → **.ipa non signé** | `mobile/**` (push et PR) |
+| `android.yml` | `expo prebuild` + Gradle → **APK debug** | `mobile/**` (push et PR) |
 
 Les artefacts `.ipa` et `.apk` sont téléchargeables depuis l'onglet *Actions*
 (rétention 14 jours) : l'IPA doit être re-signé (AltStore, Sideloadly) avant
@@ -366,9 +369,10 @@ installation sur un iPhone ; l'APK s'installe directement.
   `bash Scripts/package_app.sh` sur un Mac ;
 - **corpus** : validation des JSON, du `Info.plist`, des scripts Python et Node,
   auto-test de la base de connaissances, présence et taille du modèle et du wiki ;
-- **mobile** : `npm ci`, `tsc --noEmit`, puis `expo export` — les bundles **iOS et
-  Android** sont réellement compilés par Metro, plus une version web ; les bundles
-  sont publiés en artefact ;
+- **mobile** : `npm ci`, `tsc --noEmit`, `npm test` (esprit, protocole, session
+  contre le faux serveur), puis `expo export` — les bundles **iOS et Android**
+  sont réellement compilés par Metro, plus une version web ; les bundles sont
+  publiés en artefact ;
 - **pont Bedrock** : `node tools/bedrock-bridge-test.js` rejoue le protocole du
   pont avec un faux module `bedrock-protocol` (18 événements, aucun réseau) ;
 - **console** : `node tools/verify-console.mjs` (fichiers, CSP, syntaxe).

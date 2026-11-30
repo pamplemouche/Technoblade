@@ -269,6 +269,12 @@ jobs:
       - name: Vérification des types
         run: npx tsc --noEmit
 
+      # Les tests tournent sur les vrais assets embarqués : esprit (réseau +
+      # BM25), protocole Minecraft, et une session complète contre le faux
+      # serveur Python du dépôt. Aucun navigateur, aucun SDK natif.
+      - name: Tests (esprit, protocole, session autonome)
+        run: npm test
+
       # `expo export` compile réellement l'app (Metro + Hermes) pour les deux
       # plateformes : c'est le contrôle « ça compile » sans Xcode ni SDK Android.
       - name: Bundles iOS et Android

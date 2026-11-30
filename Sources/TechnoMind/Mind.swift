@@ -96,20 +96,32 @@ public final class Mind {
             return greeting
         }
 
-        let hits = knowledge.search(cleaned, limit: 2)
+        let hits = knowledge.search(cleaned, limit: 8)
         if let best = hits.first, best.score >= knowledgeThreshold {
+            // Une fiche dont le titre est *exactement* ce qui est demandé bat une
+            // fiche sur une variante (« Piston » plutôt que « Piston collant »),
+            // tant qu'elle reste proche du meilleur score.
+            let terms = Set(BM25Index.tokenize(cleaned))
+            let exact = hits.first { hit in
+                let title = Set(BM25Index.tokenize(hit.chunk.title))
+                return !title.isEmpty && title.isSubset(of: terms)
+            }
+            let chosen = (exact?.score ?? 0) >= best.score * 0.7 ? (exact ?? best) : best
             // La fiche est choisie par BM25 ; à l'intérieur, la phrase la plus
             // dense en termes rares est retenue.
             let sentence = Self.bestSentence(
-                in: best.chunk.text,
+                in: chosen.chunk.text,
                 matching: cleaned,
                 index: knowledge,
                 maxCharacters: maxCharacters
             )
+            let citations = [chosen.chunk.title, best.chunk.title].reduce(into: [String]()) { list, title in
+                if !list.contains(title) { list.append(title) }
+            }
             return Answer(
-                text: "D'après le wiki « \(best.chunk.title) » : \(sentence)",
+                text: "D'après le wiki « \(chosen.chunk.title) » : \(sentence)",
                 source: .knowledge,
-                citations: hits.map(\.chunk.title)
+                citations: Array(citations.prefix(2))
             )
         }
 
@@ -153,17 +165,20 @@ public final class Mind {
     /// Densité : les termes rares de la question, ramenés à la longueur de la
     /// phrase. Une phrase courte qui contient « piston, pousse, blocs » bat un
     /// paragraphe qui les mentionne au passage.
+    /// « reproduisent » et « reproduire » partagent leur racine : au-delà de six
+    /// caractères, comparer les préfixes évite un vrai lexique.
+    static func matches(term: String, tokens: Set<String>) -> Bool {
+        tokens.contains { candidate in
+            candidate == term
+                || (candidate.count >= 6 && term.count >= 6 && candidate.prefix(6) == term.prefix(6))
+        }
+    }
+
     static func sentenceScore(_ sentence: String, query: String, index: BM25Index) -> Double {
         let terms = Set(BM25Index.tokenize(query))
         let tokens = Set(BM25Index.tokenize(sentence))
         let weight = terms.reduce(0.0) { total, term in
-            // « reproduisent » et « reproduire » partagent leur racine : au-delà
-            // de six caractères, comparer les préfixes évite un vrai lexique.
-            let found = tokens.contains { candidate in
-                candidate == term
-                    || (candidate.count >= 6 && term.count >= 6 && candidate.prefix(6) == term.prefix(6))
-            }
-            return found ? total + index.idf(term) : total
+            matches(term: term, tokens: tokens) ? total + index.idf(term) : total
         }
         let length = Double(max(tokens.count, 1))
         return weight * 100 / length
@@ -192,7 +207,11 @@ public final class Mind {
         for sentence in sentences {
             let tokens = Set(BM25Index.tokenize(sentence))
             // Pondération par l'idf : « de » ou « un » ne doivent pas départager.
-            let score = terms.intersection(tokens).reduce(0.0) { $0 + index.idf($1) }
+            // La racine compte (« poussent » répond à « pousse »), sinon une
+            // fiche sur le piston collant gagne avec la mauvaise phrase.
+            let score = terms.reduce(0.0) { total, term in
+                matches(term: term, tokens: tokens) ? total + index.idf(term) : total
+            }
             if score > bestScore {
                 bestScore = score
                 best = sentence

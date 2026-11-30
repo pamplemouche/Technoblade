@@ -9,6 +9,10 @@ on:
     paths:
       - "mobile/**"
       - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/android.yml"
   workflow_dispatch:
 
 concurrency:
@@ -34,9 +38,13 @@ jobs:
 
       - name: Dépendances JavaScript
         working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: Types et tests
+        working-directory: mobile
         run: |
-          npm ci --no-audit --no-fund
           npx tsc --noEmit
+          npm test
 
       - name: Projet Gradle (Expo prebuild)
         working-directory: mobile
