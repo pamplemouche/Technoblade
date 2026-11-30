@@ -188,7 +188,11 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
   de la voix, auto-test de l'outil YouTube ;
 - **macos-app** (`macos-14`) : compilation release, tests, assemblage de
   `Technoblade.app`, vérification du bundle et publication de `Technoblade.zip`
-  comme artefact téléchargeable ;
+  comme artefact téléchargeable. Les minutes de runner macOS ne sont pas incluses
+  pour les dépôts privés : ce job est donc **désactivé par défaut**. Définissez la
+  variable de dépôt `ENABLE_MACOS_RUNNER=true` (Settings → Secrets and variables →
+  Actions → Variables) pour l'activer, ou lancez `bash Scripts/package_app.sh` sur
+  un Mac ;
 - **corpus** : validation des JSON, du `Info.plist` et du script Node.
 
 ## Structure

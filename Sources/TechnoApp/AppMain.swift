@@ -4,6 +4,7 @@ import TechnoCore
 import SwiftUI
 
 @main
+@MainActor
 struct TechnoBladeApp: App {
     @StateObject private var model = AppModel()
 
