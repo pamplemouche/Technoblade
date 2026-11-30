@@ -110,10 +110,11 @@ public final class ServerApp {
                 ?? ["connected": false],
             "mind": mind.map { ["parameters": $0.parameterCount, "chunks": $0.chunkCount] } ?? NSNull()
         ]
+        let bedrock = BedrockSupport.status()
         payload["capabilities"] = [
             "java_servers": true,
-            "bedrock_realms": false,
-            "reason": "Bedrock demande le protocole RakNet chiffré ; seul le pont gophertunnel le fournit."
+            "bedrock_realms": bedrock.available,
+            "bedrock_bridge": bedrock.detail
         ]
         return payload
     }
@@ -255,8 +256,9 @@ public final class ServerApp {
                 guard let realm = try? realms.list(for: account).first(where: { $0.id == realmID }) else {
                     return .error("Realm \(realmID) introuvable", status: 404, code: "realm_not_found")
                 }
-                let address = (try? realms.address(of: realm, for: account)) ?? "realm-\(realm.id)"
-                let status = bot.start(target: .bedrock(address: address, realmName: realm.name))
+                // Le pont Bedrock résout lui-même l'adresse et l'authentification
+                // du Realm : on lui donne l'identifiant, pas une adresse devinée.
+                let status = bot.start(target: .bedrockRealm(id: realm.id, name: realm.name))
                 return .json(payload(for: status), status: status.state == .failed ? 409 : 200)
             }
 
@@ -266,6 +268,19 @@ public final class ServerApp {
             let port = UInt16(body["port"] as? Int ?? 25565) ?? 25565
             let status = bot.start(target: .java(host: host, port: port))
             return .json(payload(for: status), status: status.state == .failed ? 409 : 200)
+
+        case "action":
+            let body = request.json
+            guard let action = body["action"] as? String, !action.isEmpty else {
+                return .error("champ « action » attendu", status: 400, code: "missing_action")
+            }
+            var parameters = body
+            parameters.removeValue(forKey: "action")
+            let accepted = bot.perform(action, parameters: parameters)
+            return .json(
+                ["accepted": accepted, "action": action, "target": bot.status.target?.label as Any? ?? NSNull()],
+                status: accepted ? 200 : 409
+            )
 
         case "stop":
             return .json(payload(for: bot.stop()))
@@ -305,13 +320,13 @@ public final class ServerApp {
 
     // MARK: - Lanceur réel
 
-    /// Lanceur par défaut : serveurs Java via le client natif de TechnoCore.
-    /// Bedrock est refusé explicitement (voir `capabilities` dans `/status`).
+    /// Lanceur par défaut : serveurs Java via le client natif de TechnoCore,
+    /// Bedrock et Realms via le pont `tools/bedrock-bridge.js`.
     public static func defaultLauncher(log: LogBuffer) -> BotController.Launcher {
         { target, emit in
             switch target {
-            case .bedrock:
-                throw BedrockUnsupported()
+            case .bedrock, .bedrockRealm:
+                return try BedrockBridge.make(target: target, emit: emit)
             case .java(let host, let port):
                 let voice = TechnoVoice.bundled()
                 let persona = try TechnoPersona.bundled()
@@ -331,11 +346,33 @@ public final class ServerApp {
     }
 }
 
-struct BedrockUnsupported: Error, CustomStringConvertible {
-    var description: String {
-        "Bedrock/Realm : le protocole RakNet chiffré n'est pas implémenté. "
-            + "Il faut un pont gophertunnel (Go) pour jouer sur un Realm ; "
-            + "les serveurs Java, eux, fonctionnent."
+/// Disponibilité du pont Bedrock, affichée dans `/status` et dans l'app.
+public enum BedrockSupport {
+    public struct Status: Sendable, Equatable {
+        public let available: Bool
+        public let detail: String
+    }
+
+    public static func status() -> Status {
+        guard TechnoTools.nodeExecutable() != nil else {
+            return Status(
+                available: false,
+                detail: "Node.js absent : installez Node 20+ pour jouer en Bedrock."
+            )
+        }
+        guard TechnoTools.bedrockBridgePath() != nil else {
+            return Status(
+                available: false,
+                detail: "tools/bedrock-bridge.js introuvable : lancez le serveur depuis le dépôt."
+            )
+        }
+        guard TechnoTools.bedrockModuleAvailable() else {
+            return Status(
+                available: false,
+                detail: "Module bedrock-protocol absent : npm install bedrock-protocol"
+            )
+        }
+        return Status(available: true, detail: "pont Bedrock prêt (bedrock-protocol)")
     }
 }
 

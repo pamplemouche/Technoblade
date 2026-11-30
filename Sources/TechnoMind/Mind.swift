@@ -52,8 +52,14 @@ public final class Mind {
         public var checkpoint: CharLM.Checkpoint
     }
 
+    /// Modèle embarqué dans le paquet : c'est lui que lit l'app, et c'est lui
+    /// que `technomind train` réécrit quand `--out` est omis.
+    public static var bundledArchiveURL: URL? {
+        Bundle.module.url(forResource: "mind", withExtension: "json")
+    }
+
     public static func bundled() throws -> Mind {
-        guard let url = Bundle.module.url(forResource: "mind", withExtension: "json") else {
+        guard let url = bundledArchiveURL else {
             throw MindError.missingResource("mind.json")
         }
         let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: url))

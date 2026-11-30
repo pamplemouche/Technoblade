@@ -3,18 +3,25 @@ import Foundation
 /// Cible de connexion du bot.
 public enum BotTarget: Codable, Sendable, Equatable {
     case java(host: String, port: UInt16)
+    /// Adresse directe d'un serveur Bedrock (`1.2.3.4:19132`).
     case bedrock(address: String, realmName: String?)
+    /// Realm Bedrock désigné par son identifiant : le pont résout lui-même
+    /// l'adresse et la chaîne d'authentification Microsoft.
+    case bedrockRealm(id: String, name: String)
 
     public var label: String {
         switch self {
         case .java(let host, let port): return "\(host):\(port)"
         case .bedrock(let address, let name): return name.map { "\($0) (\(address))" } ?? address
+        case .bedrockRealm(_, let name): return "Realm \(name)"
         }
     }
 
     public var isBedrock: Bool {
-        if case .bedrock = self { return true }
-        return false
+        switch self {
+        case .java: return false
+        case .bedrock, .bedrockRealm: return true
+        }
     }
 }
 
@@ -23,6 +30,13 @@ public protocol AgentHandle: AnyObject {
     func stop()
     /// Envoie une instruction au bot (message de chat, ordre).
     func send(_ instruction: String)
+    /// Action de jeu structurée (marcher, miner...). Les agents qui n'en
+    /// gèrent pas renvoient `false` : le serveur répond alors 409.
+    func perform(_ action: String, parameters: [String: Any]) -> Bool
+}
+
+public extension AgentHandle {
+    func perform(_ action: String, parameters: [String: Any]) -> Bool { false }
 }
 
 public struct BotStatus: Codable, Sendable, Equatable {
@@ -110,6 +124,23 @@ public final class BotController {
         existing?.stop()
         log.append("Bot arrêté", level: "info")
         return status
+    }
+
+    /// Transmet une action de jeu au bot. Renvoie `false` si aucun agent ne
+    /// sait la jouer (session absente ou édition qui ne la gère pas).
+    @discardableResult
+    public func perform(_ action: String, parameters: [String: Any]) -> Bool {
+        lock.lock()
+        let running = current.state == .running
+        let handle = self.handle
+        lock.unlock()
+        guard running, let handle else {
+            log.append("Aucun bot connecté : action « \(action) » ignorée", level: "warn")
+            return false
+        }
+        let accepted = handle.perform(action, parameters: parameters)
+        log.append("Action « \(action) » \(accepted ? "envoyée" : "refusée")", level: "instruction")
+        return accepted
     }
 
     /// Transmet une instruction au bot (chat, ordre). Sans bot, l'instruction est

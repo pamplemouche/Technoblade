@@ -109,6 +109,11 @@ jobs:
       - name: Auto-test de l'outil YouTube
         run: python3 tools/ingest_youtube.py --selftest
 
+      # Le pont Bedrock est testé avec un faux module : la CI n'a besoin ni de
+      # RakNet natif, ni d'un compte Microsoft, ni d'un Realm.
+      - name: Pont Bedrock — protocole lignes JSON
+        run: node tools/bedrock-bridge-test.js
+
       - name: Session autonome contre un faux serveur
         run: |
           python3 tools/fake_minecraft_server.py --port 25600 --seconds 25 > /tmp/server.log 2>&1 &
@@ -196,8 +201,30 @@ jobs:
       - name: Info.plist valide
         run: python3 -c "import plistlib;plistlib.load(open('Resources/Info.plist','rb'));print('Info.plist OK')"
 
-      - name: Le pont Mineflayer est du JavaScript valide
-        run: node --check tools/mineflayer-bridge.js
+      - name: Les ponts sont du JavaScript valide
+        run: |
+          node --check tools/mineflayer-bridge.js
+          node --check tools/bedrock-bridge.js
+          node --check tools/bedrock-stub.js
+          node --check tools/bedrock-bridge-test.js
+
+      - name: Pont Bedrock — test avec faux module
+        run: node tools/bedrock-bridge-test.js
+
+      - name: Console Cloudflare — contrôles statiques
+        run: node tools/verify-console.mjs
+
+      - name: Corpus YouTube présent et français
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          path = pathlib.Path("Sources/TechnoMind/Resources/youtube.txt")
+          assert path.exists(), "youtube.txt absent"
+          lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+          print(f"youtube.txt : {len(lines)} phrases")
+          assert len(lines) >= 200, "corpus YouTube trop petit"
+          assert any("ferme" in l.lower() for l in lines), "aucune ferme dans le corpus"
+          PY
 
       - name: Les outils Python sont valides
         run: |

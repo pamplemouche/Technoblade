@@ -1,0 +1,55 @@
+# Requêtes utilisées pour construire Sources/TechnoMind/Resources/youtube.txt.
+#   python3 tools/ingest_youtube.py --queries tools/youtube_queries.txt \
+#       --limit 20 --search-only --append-corpus \
+#       Sources/TechnoMind/Resources/youtube.txt --marker youtube
+# Une requête par ligne ; les lignes # sont ignorées.
+
+# Débuter
+tutoriel minecraft bedrock débutant 2026
+minecraft bedrock guide complet survie
+minecraft bedrock astuces survie
+minecraft bedrock maison facile début
+minecraft bedrock base souterraine
+minecraft bedrock tuto village
+
+# Fermes et automatisation
+minecraft bedrock ferme à fer facile
+minecraft bedrock farm à fer 2026
+minecraft bedrock ferme à villageois échange
+minecraft bedrock ferme à blé automatique
+minecraft bedrock ferme à carotte
+minecraft bedrock ferme à canne à sucre
+minecraft bedrock ferme à cactus
+minecraft bedrock ferme à obsidienne
+minecraft bedrock agriculture automatique
+minecraft bedrock tuto four automatique
+minecraft bedrock top fermes
+
+# Élevage
+minecraft bedrock élevage poulet automatique
+minecraft bedrock ferme à poulet automatique
+minecraft bedrock élevage vache
+minecraft bedrock ferme à mouton
+minecraft bedrock farm à miel abeilles
+
+# XP, redstone et mécanismes
+minecraft bedrock ferme à XP facile
+minecraft bedrock générateur de monstres
+minecraft bedrock ferme à slime
+minecraft bedrock farm enderman
+minecraft bedrock redstone de base
+minecraft bedrock tuto redstone avancé
+minecraft bedrock distributeur entonnoir
+
+# Nether, End et équipement
+minecraft bedrock tuto netherite
+minecraft bedrock tuto diamant 2026
+minecraft bedrock tuto enchantement niveau 30
+minecraft bedrock commerce villageois
+minecraft bedrock potion tutoriel
+minecraft bedrock farm à or piglin
+minecraft bedrock farm à blaze
+minecraft bedrock tuto wither
+minecraft bedrock dragon de l'end
+minecraft bedrock tuto elytra
+minecraft bedrock tuto phare balise

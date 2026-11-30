@@ -41,16 +41,28 @@ appareil.
 | Vérification des types | `npx tsc --noEmit` | Node 20+ |
 | Bundles iOS + Android | `npx expo export --platform ios --platform android` | Node 20+ |
 | Version web | `npx expo export --platform web` | Node 20+ |
-| APK Android | `npx expo run:android` ou le job CI `mobile-android` | SDK Android + JDK 17 |
-| App iOS | `npx expo run:ios` ou `eas build -p ios` | Xcode (Mac) ou compte EAS |
+| APK Android | workflow **android** (artefact `technoblade-android-apk`) | SDK Android + JDK 17 |
+| App iOS (.ipa non signé) | workflow **ios** (artefact `technoblade-ios-unsigned`) | runner macOS + Xcode |
+| APK Android (local) | `npx expo run:android` | SDK Android + JDK 17 |
+| App iOS (local) | `npx expo run:ios` ou `eas build -p ios` | Xcode (Mac) ou compte EAS |
 
 La CI (`.github/workflows/build.yml`, job **mobile**) exécute les trois premières
 lignes à chaque poussée : les bundles iOS et Android sont réellement compilés par
 Metro, ce qui attrape les erreurs de code avant tout téléphone.
 
-Le job **mobile-android** produit un APK debug. Il est désactivé par défaut :
-activez-le avec la variable de dépôt `ENABLE_ANDROID_BUILD=true`
-(Settings → Secrets and variables → Actions → Variables).
+Deux workflows produisent des binaires installables, sans secret ni compte
+développeur :
+
+* **android.yml** — `expo prebuild` puis `./gradlew assembleDebug` sur
+  `ubuntu-24.04` ; l'APK debug est publié en artefact (14 jours). Il s'installe
+  directement sur un téléphone Android.
+* **ios.yml** — `expo prebuild`, `pod install`, `xcodebuild` avec
+  `CODE_SIGNING_ALLOWED=NO` sur `macos-15`, puis empaquetage `Payload/…app`
+  en `.ipa`. Le fichier n'est **pas signé** : AltStore, Sideloadly ou Xcode le
+  re-signent avec votre certificat avant installation.
+
+Les deux se déclenchent sur `mobile/**` et par `workflow_dispatch` (bouton
+*Run workflow*).
 
 ## Les quatre onglets
 
@@ -65,12 +77,21 @@ activez-le avec la variable de dépôt `ENABLE_ANDROID_BUILD=true`
 4. **Statut** — état du bot, du compte, de l'esprit, journal en direct
    (`GET /logs?after=`).
 
-## Limite connue : Realms Bedrock
+## Realms Bedrock
 
-Le serveur **résout** l'adresse d'un Realm, mais jouer en Bedrock demande le
-protocole RakNet chiffré (pont gophertunnel). Le serveur répond donc une erreur
-explicite, que l'app affiche telle quelle, au lieu de faire croire à une
-connexion. Le jeu sur serveur Java, lui, fonctionne.
+Le serveur résout l'adresse du Realm, puis délègue la connexion au pont Node
+(`tools/bedrock-bridge.js`, module `bedrock-protocol`) qui parle RakNet chiffré.
+Côté app, rien ne change : `POST /bot/start {realm_id}` démarre le bot, et
+`POST /bot/action` permet de le piloter (`walk`, `dig`, `wait`).
+
+Le pont demande une installation unique sur la machine du serveur :
+
+```bash
+cd ~/.technoblade && npm install bedrock-protocol
+```
+
+Sans elle, `/status` renvoie `bedrock_realms: false` avec la raison exacte et
+l'app l'affiche telle quelle : le serveur ne simule jamais une connexion.
 
 ## Structure
 

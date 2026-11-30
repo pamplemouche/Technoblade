@@ -26,6 +26,9 @@ public struct BM25Index: Sendable {
 
     public let chunks: [Chunk]
     private let documentTokens: [[String]]
+    /// Texte replié (sans accents ni casse) entouré d'espaces : sert à chercher
+    /// une **expression** et non seulement des mots isolés.
+    private let foldedDocuments: [String]
     private let titleTokens: [Set<String>]
     private let documentFrequency: [String: Int]
     private let averageLength: Double
@@ -37,6 +40,7 @@ public struct BM25Index: Sendable {
         self.k1 = k1
         self.b = b
         self.documentTokens = chunks.map { BM25Index.tokenize($0.text) }
+        self.foldedDocuments = chunks.map { " " + BM25Index.fold($0.text) + " " }
         self.titleTokens = chunks.map { Set(BM25Index.tokenize($0.title)) }
         var frequency: [String: Int] = [:]
         for tokens in documentTokens {
@@ -55,6 +59,13 @@ public struct BM25Index: Sendable {
         "ton", "ta", "tes", "comment", "combien", "quelle", "quel", "quels", "quelles",
         "the", "of", "and", "to", "in", "is", "it", "how", "many", "what"
     ]
+
+    /// Replie accents et casse, et ramène toute ponctuation à une espace.
+    static func fold(_ text: String) -> String {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
+        return folded.map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined()
+            .split(separator: " ").joined(separator: " ")
+    }
 
     public static func tokenize(_ text: String) -> [String] {
         let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
@@ -78,6 +89,18 @@ public struct BM25Index: Sendable {
             }
     }
 
+    /// 2 points par paire de mots consécutifs retrouvée telle quelle.
+    static func phraseBonus(query: String, document: String) -> Double {
+        let words = query.split(separator: " ").map(String.init)
+        guard words.count > 1 else { return 0 }
+        var bonus = 0.0
+        for index in 0..<(words.count - 1) {
+            let pair = words[index] + " " + words[index + 1]
+            if document.contains(" " + pair + " ") { bonus += 2 }
+        }
+        return min(bonus, 6)
+    }
+
     public func idf(_ token: String) -> Double {
         let documents = Double(chunks.count)
         let frequency = Double(documentFrequency[token] ?? 0)
@@ -87,6 +110,7 @@ public struct BM25Index: Sendable {
     /// Meilleurs fragments pour une question, triés par score décroissant.
     public func search(_ query: String, limit: Int = 3) -> [Hit] {
         let terms = BM25Index.tokenize(query)
+        let foldedQuery = BM25Index.fold(query)
         guard !terms.isEmpty, !chunks.isEmpty else { return [] }
         var scored: [Hit] = []
         for (index, tokens) in documentTokens.enumerated() {
@@ -107,7 +131,15 @@ public struct BM25Index: Sendable {
             // Un titre entièrement contenu dans la question (« Piston » face à
             // « Piston collant ») est le meilleur indicateur de sujet.
             if !titleOverlap.isEmpty && titleOverlap == titleTokens[index] {
-                score += 4
+                // Un titre d'un seul mot (« Fer ») capte trop de questions :
+                // « une ferme à fer » n'est pas la fiche du fer. Il garde tout
+                // son poids quand la question est courte (« un piston »).
+                score += titleTokens[index].count > 1 || terms.count <= 2 ? 4 : 1.5
+            }
+            // Bonus d'expression : « ferme à fer » dans le texte vaut mieux que
+            // « fer » et « ferme » séparés dans deux fiches différentes.
+            if score > 0 {
+                score += BM25Index.phraseBonus(query: foldedQuery, document: foldedDocuments[index])
             }
             if score > 0 {
                 scored.append(Hit(chunk: chunks[index], score: score))

@@ -218,13 +218,20 @@ final class BotControllerTests: XCTestCase {
         XCTAssertTrue(second.message?.contains("déjà") ?? false)
     }
 
-    func testBedrockTargetFailsWithExplicitReason() {
+    func testBedrockTargetFailureIsReportedAndLogged() {
         let log = LogBuffer()
-        let controller = BotController(log: log) { _, _ in throw BedrockUnsupported() }
+        let controller = BotController(log: log) { _, _ in throw TestLaunchFailure() }
         let status = controller.start(target: .bedrock(address: "realm:19132", realmName: "Mon realm"))
         XCTAssertEqual(status.state, .failed)
-        XCTAssertTrue(status.message?.contains("gophertunnel") ?? false)
+        XCTAssertTrue(status.message?.contains("indisponible") ?? false)
         XCTAssertTrue(log.since(0).contains { $0.level == "error" })
+    }
+
+    func testBedrockRealmTargetIsLabelledAndRecognised() {
+        let target = BotTarget.bedrockRealm(id: "42", name: "Mon royaume")
+        XCTAssertEqual(target.label, "Realm Mon royaume")
+        XCTAssertTrue(target.isBedrock)
+        XCTAssertFalse(BotTarget.java(host: "127.0.0.1", port: 25565).isBedrock)
     }
 
     func testInstructionWithoutBotIsOnlyLogged() {
@@ -267,7 +274,7 @@ final class RouterTests: XCTestCase {
             auth: MicrosoftAuth(transport: transport),
             realms: RealmsClient(transport: transport),
             store: TokenStore(url: directory.appendingPathComponent("account.json")),
-            launcher: launcher ?? { _, _ in throw BedrockUnsupported() }
+            launcher: launcher ?? { _, _ in throw TestLaunchFailure() }
         )
     }
 
@@ -388,4 +395,8 @@ final class RouterTests: XCTestCase {
         }
         XCTAssertEqual(response.status, 404)
     }
+}
+
+struct TestLaunchFailure: Error, CustomStringConvertible {
+    var description: String { "pont Bedrock indisponible (test)" }
 }

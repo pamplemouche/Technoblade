@@ -117,6 +117,26 @@ final class BM25Tests: XCTestCase {
         XCTAssertGreaterThan(hits.first?.score ?? 0, hits.last?.score ?? 0)
     }
 
+    /// « une ferme à fer » parle d'une ferme, pas du minerai de fer : le titre
+    /// d'un seul mot ne doit pas rafler la question.
+    func testShortTitleDoesNotStealAMultiWordQuestion() {
+        let index = BM25Index(chunks: [
+            BM25Index.Chunk(title: "Fer", text: "Le fer se trouve sous terre et sert aux outils."),
+            BM25Index.Chunk(title: "Fermes automatiques", text: "Une ferme à fer utilise des villageois et des lits.")
+        ])
+        let hits = index.search("comment faire une ferme à fer")
+        XCTAssertEqual(hits.first?.chunk.title, "Fermes automatiques")
+    }
+
+    /// L'expression exacte bat deux mots éparpillés dans deux fiches.
+    func testPhraseBonusPrefersTheDocumentThatSaysIt() {
+        let index = BM25Index(chunks: [
+            BM25Index.Chunk(title: "Villageois", text: "Un villageois échange des émeraudes."),
+            BM25Index.Chunk(title: "Commerce", text: "Le commerce à l'ancienne se fait avec un villageois bloqué.")
+        ])
+        XCTAssertEqual(index.search("commerce à l'ancienne").first?.chunk.title, "Commerce")
+    }
+
     func testSearchReturnsNothingForUnknownTopic() {
         let index = BM25Index(chunks: [BM25Index.Chunk(title: "Piston", text: "douze blocs")])
         XCTAssertTrue(index.search("recette du gâteau au chocolat spatial").isEmpty)

@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RESOURCES = ROOT / "Sources" / "TechnoMind" / "Resources"
 WIKI = RESOURCES / "wiki.jsonl"
 CORPUS = RESOURCES / "corpus.txt"
+YOUTUBE = RESOURCES / "youtube.txt"
 PERSONA = ROOT / "Sources" / "TechnoCore" / "Resources" / "corpus.json"
 # Fiches relues à la main (français, vérifiées) et pages récupérées du wiki.
 CURATED = ROOT / "tools" / "curated_wiki.jsonl"
@@ -54,6 +55,18 @@ TOPICS = [
     "Élytre", "Boîte de shulker", "Coffre de l'End", "Lit",
     "Faim", "Point de réapparition", "Difficulté", "Mode de jeu", "Enchantement",
     "Potion", "Alchimie", "Commerce", "Réputation", "Raid", "Farm",
+    # Fermes et automatisation : le bot doit savoir quoi construire et pourquoi.
+    "Ferme", "Fermes", "Élevage", "Ferme à fer", "Ferme à or", "Ferme à villageois",
+    "Ferme à blé", "Ferme à canne à sucre", "Ferme à cactus", "Ferme à poulet",
+    "Ferme à vache", "Ferme à slimes", "Ferme à XP", "Ferme à miel",
+    "Agriculture", "Culture", "Reproduction", "Apprivoisement", "Spawn",
+    "Générateur de monstres", "Piston collant", "Eau", "Lave", "Seau",
+    "Trappe", "Escalier", "Dalle", "Clôture", "Portillon", "Lit",
+    "Coffre-fort", "Fourneau", "Fumoir", "Fonderie", "Table de cartographie",
+    "Livre", "Livre enchanté", "Bibliothèque", "Ancre de réapparition",
+    "Lit de camp", "Boussole", "Carte", "Horloge", "Fusée de détresse",
+    "Netherite", "Débris antiques", "Minerai de diamant", "Pioche en diamant",
+    "Épée en netherite", "Armure en netherite", "Totem d'immortalité",
 ]
 
 CHUNK_SIZE = 700
@@ -84,7 +97,13 @@ def fetch_page(title: str) -> tuple[str, str] | None:
     return None
 
 
+# Les extraits du wiki gardent le balisage des titres (« == Outils == ») : on le
+# rend lisible, sinon une réponse commence par « === Outils === ».
+HEADING = re.compile(r"^\s*=+\s*(.+?)\s*=+\s*$", re.M)
+
+
 def clean(text: str) -> str:
+    text = HEADING.sub(r"\1 :", text)
     text = re.sub(r"\n{2,}", "\n", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
@@ -108,6 +127,11 @@ def build_corpus(chunks: list[dict], tutorials: str) -> str:
     lines = [f"{c['title']}. {c['text']}" for c in chunks]
     if tutorials:
         lines.append(tutorials.strip())
+    # Phrases tirées des tutoriels Bedrock (tools/ingest_youtube.py) : elles
+    # gardent le vocabulaire des fermes et le ton des vidéos, sans dépendre
+    # d'une nouvelle collecte à chaque régénération.
+    if YOUTUBE.exists():
+        lines.extend(line for line in YOUTUBE.read_text(encoding="utf-8").splitlines() if line.strip())
     if PERSONA.exists():
         persona = json.loads(PERSONA.read_text(encoding="utf-8"))
         lines.extend(persona.get("lines", []))
@@ -143,10 +167,10 @@ def merged(fetched: list[dict]) -> list[dict]:
     return curated + [entry for entry in fetched if entry["title"] not in curated_titles]
 
 
-def do_fetch(limit: int = 90) -> None:
+def do_fetch(limit: int | None = None) -> None:
     chunks: list[dict] = []
     seen: set[str] = set()
-    for index, topic in enumerate(TOPICS[:limit], start=1):
+    for index, topic in enumerate(TOPICS[: limit or len(TOPICS)], start=1):
         try:
             page = fetch_page(topic)
         except Exception as error:  # réseau instable : on garde le reste
@@ -219,7 +243,7 @@ def do_selftest() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true", help="télécharge le wiki (réseau)")
-    parser.add_argument("--limit", type=int, default=90, help="nombre de titres à demander")
+    parser.add_argument("--limit", type=int, default=None, help="nombre de titres à demander (défaut : tous)")
     parser.add_argument("--selftest", action="store_true", help="vérifie le format hors ligne")
     parser.add_argument("--corpus", action="store_true", help="régénère corpus.txt")
     arguments = parser.parse_args()
@@ -229,7 +253,8 @@ def main() -> None:
     elif arguments.selftest:
         do_selftest()
     elif arguments.corpus:
-        write(merged(load_jsonl(FETCHED)), tutorials_text())
+        fetched = load_jsonl(FETCHED)
+        write(merged([dict(entry, text=clean(entry["text"])) for entry in fetched]), tutorials_text())
     else:
         parser.print_help()
 

@@ -42,7 +42,18 @@ func runTrain(_ arguments: [String]) throws {
     let report = try Trainer.train(model: model, vocabulary: vocabulary, text: text, options: options) { print("  " + $0) }
     print("Terminé : \(report.summary)")
 
-    let outputPath = option("--out", in: arguments) ?? "mind.json"
+    // Par défaut, on écrase le modèle **source** que l'app embarque : sans cela,
+    // un `technomind train` sans `--out` laissait l'ancien modèle en place.
+    // (`Bundle.module` pointe vers une copie dans .build, pas vers le dépôt.)
+    let sourceRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let sourceModel = sourceRoot.appendingPathComponent("Sources/TechnoMind/Resources/mind.json")
+    let defaultOutput = FileManager.default.fileExists(atPath: sourceModel.deletingLastPathComponent().path)
+        ? sourceModel.path
+        : "mind.json"
+    let outputPath = option("--out", in: arguments) ?? defaultOutput
     let mind = Mind(vocabulary: vocabulary, model: model, knowledge: try BM25Index.bundled())
     try mind.save(to: URL(fileURLWithPath: outputPath))
     print("Modèle écrit dans \(outputPath)")

@@ -4,14 +4,16 @@
 
 ```bash
 swift build                      # tout doit compiler, y compris sur Linux
-swift test                       # 76 tests, aucun échec toléré
+swift test                       # 96 tests, aucun échec toléré
 swift run technoblade --demo     # vérifie la voix locale
 swift run technomind eval        # l'esprit doit répondre en citant le wiki
 swift run technoserver           # API locale pour l'app mobile (port 8787)
 python3 tools/ingest_youtube.py --selftest
 python3 tools/build_knowledge.py --selftest
 node --check tools/mineflayer-bridge.js
-cd mobile && npx tsc --noEmit    # app iPhone/Android
+node tools/bedrock-bridge-test.js   # pont Bedrock, faux module, hors ligne
+node tools/verify-console.mjs       # console Cloudflare (CSP, fichiers)
+cd mobile && npx tsc --noEmit       # app iPhone/Android
 ```
 
 Sans toolchain Swift, seuls les auto-tests Python sont exécutables.
@@ -75,11 +77,41 @@ il faut une requête par page (0,4 s d'attente, user-agent explicite).
 - `HTTPTransport` est un protocole : les tests injectent `FakeTransport` et ne
   touchent jamais le réseau. Ne pas appeler `URLSession` directement dans les
   clients d'authentification.
-- Bedrock/Realms : `GET /realms` résout l'adresse, mais jouer en Bedrock exige
-  RakNet chiffré (pont gophertunnel). Répondre une erreur explicite
-  (`bedrock_realms: false` + raison) au lieu de simuler une connexion.
+- Bedrock/Realms : le protocole Bedrock n'est **pas** réécrit en Swift.
+  `BedrockBridge` lance `tools/bedrock-bridge.js` (module npm
+  `bedrock-protocol`, backend `jsp-raknet`) et lui parle en **lignes JSON**.
+  Sans le module, répondre une erreur explicite (`bedrock_realms: false` +
+  raison) au lieu de simuler une connexion ; `BedrockSupport.status()` met le
+  verdict en cache, ne pas le sonder à chaque requête.
+- `AgentHandle.perform(_:parameters:)` est l'entrée des actions de jeu
+  (`POST /bot/action`). Son implémentation par défaut renvoie `false` (409) :
+  un agent qui ne sait pas jouer ne doit pas prétendre le contraire.
+- Ne pas nommer une méthode `send(_:parameters:)` à côté de
+  `send(_ instruction: String)` : avec un paramètre optionnel, l'appel
+  `send("dig")` devient ambigu (il compile vers le chat, sans erreur).
 - CORS `*` est volontaire : la même app tourne dans un navigateur (`expo export
   --platform web`). Ne pas y exposer d'endpoint qui lise un fichier arbitraire.
+
+## Console web (`console/`)
+
+- Pages **statiques** déployées sur Cloudflare Pages
+  (`technoblade-console.pages.dev`) : pas de build, pas de framework, pas de
+  secret dans la page. L'URL du serveur vient de `?server=` puis `localStorage`.
+- `console/_headers` impose `script-src 'self'` : **aucun script en ligne**,
+  aucun `onclick=`. `tools/verify-console.mjs` échoue si on en ajoute un.
+- Toute nouvelle route utilisée par la console doit exister dans
+  `ServerApp.route` (sinon 404) et être testée dans `TechnoServerTests`.
+
+## Corpus YouTube (`youtube.txt`)
+
+- `Sources/TechnoMind/Resources/youtube.txt` est **produit** par
+  `tools/ingest_youtube.py --search/--queries ... --search-only --append-corpus`.
+  Les requêtes de référence sont dans `tools/youtube_queries.txt`.
+- Les sous-titres sont refusés aux robots (« Sign in to confirm you're not a
+  bot ») : la collecte passe par les **métadonnées publiques** (titre,
+  description, chapitres). Ne pas chercher à contourner ce blocage.
+- Le fichier est filtré en français (mots-clés FR, accents) puis réinjecté dans
+  `corpus.txt` par `build_knowledge.py` : réentraîner après toute collecte.
 
 ## Protocole Minecraft
 

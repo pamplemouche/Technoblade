@@ -99,6 +99,31 @@ pour apprendre un **style** : rythme, tics de langage, humour. Aucun sous-titre
 complet n'est redistribué. Respectez les conditions d'utilisation de YouTube et les
 droits des ayants droit.
 
+### Collecte en masse (recherche + métadonnées)
+
+YouTube refuse la récupération de sous-titres aux IP de robots (« Sign in to
+confirm you're not a bot »). Le script sait donc aussi **chercher** des vidéos et
+lire leurs **métadonnées publiques** (titre, description, chapitres), qui
+contiennent déjà des phrases françaises utiles :
+
+```bash
+# 40 recherches, 20 vidéos chacune, phrases ajoutées au corpus YouTube
+python3 tools/ingest_youtube.py --search "minecraft bedrock ferme à fer" \
+    --limit 20 --search-only --append-corpus \
+    Sources/TechnoMind/Resources/youtube.txt --marker youtube
+
+# lots de plusieurs requêtes
+python3 tools/ingest_youtube.py --queries tools/youtube_queries.txt --limit 20 \
+    --search-only --append-corpus Sources/TechnoMind/Resources/youtube.txt
+```
+
+Le fichier produit, `Sources/TechnoMind/Resources/youtube.txt`, contient
+aujourd'hui **1 883 phrases** issues de 40 thèmes (survie, fermes, redstone,
+enchantements, Nether, élevage…). Il est **filtré en français** (mots-clés FR,
+accents) et réinjecté automatiquement dans `corpus.txt` par
+`tools/build_knowledge.py` : aucune étape manuelle n'est nécessaire avant de
+ré-entraîner l'esprit.
+
 Pour embarquer le corpus obtenu dans l'application, remplacez
 `Sources/TechnoCore/Resources/corpus.json` par le fichier produit, ou chargez-le
 depuis l'onglet « Modèle ».
@@ -182,13 +207,51 @@ Quatre onglets :
    un serveur Java classique se donne en adresse libre.
 4. **Statut** — état du bot, du compte, de l'esprit, et le journal en direct.
 
-> **Realms Bedrock, honnêtement.** Le serveur résout bien l'adresse d'un Realm
-> (`GET /realms` puis `/join`), mais jouer en Bedrock demande le protocole RakNet
-> chiffré. `technoserver` répond alors une erreur explicite (`bedrock_realms:
-> false`, raison affichée dans l'app) au lieu de faire semblant. Le pont
-> gophertunnel est le prochain morceau ; le jeu Java, lui, fonctionne déjà.
+> **Realms Bedrock : pont Node.** Le protocole Bedrock (RakNet chiffré) n'est pas
+> réécrit en Swift : `Sources/TechnoServerKit/BedrockBridge.swift` lance un petit
+> pont Node (`tools/bedrock-bridge.js`, module `bedrock-protocol`) et lui parle en
+> **lignes JSON**. Le serveur résout l'adresse du Realm (`GET /realms`), puis
+> transmet `{action: "start"}` au pont, qui se connecte en invité, suit les
+> entités, mine et marche sur ordre.
+>
+> ```bash
+> cd ~/.technoblade && npm install bedrock-protocol   # une seule fois
+> node tools/bedrock-bridge.js --selftest             # 18 événements vérifiés
+> node tools/bedrock-bridge.js --ping play.nethergames.org   # ping RakNet
+> ```
+>
+> Sans le module, `technoserver` reste honnête : `/status` renvoie
+> `bedrock_realms: false` avec la raison exacte (« Module bedrock-protocol
+> absent : npm install bedrock-protocol »). L'API expose aussi
+> `POST /bot/action` (`{"action": "walk", "seconds": 3}`, `dig`, `wait`) pour
+> piloter le bot à la main depuis l'app ou la console web.
 
 Détails de compilation (Expo Go, APK, EAS, Xcode) : [mobile/README.md](mobile/README.md).
+
+## Console web (Cloudflare Pages)
+
+En plus de l'app mobile, une **console de pilotage** statique est déployée sur
+Cloudflare Pages : **<https://technoblade-console.pages.dev>**.
+
+Elle fait la même chose que l'app, dans un navigateur : connexion Microsoft par
+code d'appareil, liste des Realms, démarrage du bot, chat avec l'esprit, boutons
+d'action (`marcher`, `miner`, `attendre`) et journal en direct (SSE).
+
+```bash
+# en local : serveur + console
+swift run technoserver --port 8787
+python3 -m http.server 8000 --directory console
+# puis http://localhost:8000/?server=http://localhost:8787
+
+# déploiement (workflow .github/workflows/console.yml, ou à la main)
+npx wrangler pages deploy console --project-name=technoblade-console
+```
+
+L'URL du serveur n'est jamais codée en dur : elle vient de `?server=…`, puis du
+`localStorage`. Aucun jeton n'est stocké dans la page — l'authentification reste
+côté `technoserver`. `console/_headers` applique une CSP stricte
+(`script-src 'self'`, pas de script en ligne) et `tools/verify-console.mjs`
+vérifie cette règle avant chaque déploiement.
 
 ## Le modèle de langage (facultatif)
 
@@ -276,7 +339,20 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
 
 ## Intégration continue
 
-`.github/workflows/build.yml` lance cinq tâches :
+Cinq workflows :
+
+| Workflow | Rôle | Déclencheur |
+| --- | --- | --- |
+| `build.yml` | compilation Swift, tests, esprit, serveur, données | push, PR |
+| `console.yml` | vérifie puis déploie la console sur Cloudflare Pages | `console/**` |
+| `ios.yml` | `expo prebuild` + Xcode → **.ipa non signé** | `mobile/**` |
+| `android.yml` | `expo prebuild` + Gradle → **APK debug** | `mobile/**` |
+
+Les artefacts `.ipa` et `.apk` sont téléchargeables depuis l'onglet *Actions*
+(rétention 14 jours) : l'IPA doit être re-signé (AltStore, Sideloadly) avant
+installation sur un iPhone ; l'APK s'installe directement.
+
+`build.yml` lance cinq tâches :
 
 - **core-linux** (image `swift:6.2`) : `swift build`, `swift test`, **compilation
   de l'application macOS, vues SwiftUI comprises** (voir ci-dessous), démonstration
@@ -293,9 +369,9 @@ en français dans le chat et publie son journal. Ce scénario est exécuté par 
 - **mobile** : `npm ci`, `tsc --noEmit`, puis `expo export` — les bundles **iOS et
   Android** sont réellement compilés par Metro, plus une version web ; les bundles
   sont publiés en artefact ;
-- **mobile-android** : `expo prebuild` + Gradle pour produire un APK debug.
-  Désactivé par défaut (SDK Android, ~10 min) : activez-le avec la variable de
-  dépôt `ENABLE_ANDROID_BUILD=true`.
+- **pont Bedrock** : `node tools/bedrock-bridge-test.js` rejoue le protocole du
+  pont avec un faux module `bedrock-protocol` (18 événements, aucun réseau) ;
+- **console** : `node tools/verify-console.mjs` (fichiers, CSP, syntaxe).
 
 La tâche `core-linux` vérifie en plus que l'esprit répond (`technomind eval`) et
 que le serveur mobile répond sur `/health`, `/status`, `/instructions`, et refuse
@@ -328,10 +404,16 @@ Sources/
     Agent/     cerveau, compétences, boucle autonome, pont Mineflayer
     Resources/ corpus.json, persona_fr.md, blocks.json
   TechnoApp/      application SwiftUI macOS
+  TechnoServerKit/ serveur HTTP (API de l'app et de la console) + pont Bedrock
+  TechnoMind/     réseau de neurones (CharLM), BM25, corpus wiki/YouTube
+  TechnoMindCLI/  exécutable technomind (train, ask, eval)
   SwiftUIShim/    sous-ensemble de SwiftUI pour compiler les vues sous Linux
   TechnoHeadless/ exécutable en ligne de commande
 Tests/TechnoCoreTests/
-tools/            ingest_youtube.py, mineflayer-bridge.js
+console/          console web statique (Cloudflare Pages)
+mobile/           app Expo / React Native (iPhone, Android, web)
+tools/            ingest_youtube.py, mineflayer-bridge.js, bedrock-bridge.js,
+                  build_knowledge.py, verify-console.mjs
 Scripts/          package_app.sh
 ```
 

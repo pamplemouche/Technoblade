@@ -36,9 +36,10 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -249,6 +250,112 @@ def split_sentences(text: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Découverte : recherche et métadonnées publiques
+# --------------------------------------------------------------------------
+
+SEARCH_URL = "https://www.youtube.com/results?search_query={query}&hl=fr&gl=FR"
+BROWSER_HEADERS = {
+    "user-agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    ),
+    "accept-language": "fr-FR,fr;q=0.9",
+}
+
+
+def _walk_video_renderers(node: Any, found: list[dict]) -> None:
+    """Parcourt l'arbre `ytInitialData` et collecte les vidéos de la page."""
+    if isinstance(node, dict):
+        renderer = node.get("videoRenderer")
+        if isinstance(renderer, dict):
+            title = "".join(run.get("text", "") for run in renderer.get("title", {}).get("runs", []))
+            snippet = ""
+            for block in renderer.get("detailedMetadataSnippets", []) or []:
+                snippet += "".join(
+                    run.get("text", "") for run in block.get("snippetText", {}).get("runs", [])
+                )
+            found.append({"id": renderer.get("videoId", ""), "title": title, "snippet": snippet})
+        for value in node.values():
+            _walk_video_renderers(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _walk_video_renderers(value, found)
+
+
+def search_videos(query: str, limit: int = 20) -> list[dict]:
+    """Résultats de recherche publics : identifiant, titre, extrait de description.
+
+    On ne lit que les métadonnées de la page de résultats — pas les vidéos, pas
+    les sous-titres. C'est ce que la page affiche à tout visiteur.
+    """
+    url = SEARCH_URL.format(query=urllib.parse.quote_plus(query))
+    request = urllib.request.Request(url, headers=BROWSER_HEADERS)
+    try:
+        html = urllib.request.urlopen(request, timeout=30).read().decode("utf-8", "ignore")
+    except (urllib.error.URLError, OSError) as error:
+        print(f"recherche « {query} » impossible : {error}", file=sys.stderr)
+        return []
+
+    marker = "var ytInitialData = "
+    start = html.find(marker)
+    if start < 0:
+        return []
+    start += len(marker)
+    end = html.find(";</script>", start)
+    if end < 0:
+        return []
+    try:
+        data = json.loads(html[start:end])
+    except json.JSONDecodeError:
+        return []
+
+    found: list[dict] = []
+    _walk_video_renderers(data, found)
+    unique: dict[str, dict] = {}
+    for video in found:
+        if video["id"] and video["id"] not in unique:
+            unique[video["id"]] = video
+    return list(unique.values())[:limit]
+
+
+def search_lines(queries: Iterable[str], limit: int = 20) -> tuple[list[str], list[str]]:
+    """Phrases tirées des titres et extraits, plus la liste des vidéos vues."""
+    raw: list[str] = []
+    identifiers: list[str] = []
+    for query in queries:
+        videos = search_videos(query, limit)
+        print(f"« {query} » : {len(videos)} vidéos")
+        for video in videos:
+            identifiers.append(video["id"])
+            raw.append(video["title"])
+            raw.append(video["snippet"])
+    return clean_lines(raw), identifiers
+
+
+def append_to_corpus(lines: Iterable[str], path: Path, marker: str) -> int:
+    """Ajoute des phrases au corpus d'entraînement, sans doublon.
+
+    Le fichier `corpus.txt` alimente `technomind train` ; on y ajoute une section
+    datée pour pouvoir la retirer ou la remplacer facilement.
+    """
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    known = {line.strip().lower() for line in existing.splitlines() if line.strip()}
+    added: list[str] = []
+    for line in lines:
+        key = line.strip().lower()
+        if not key or key in known:
+            continue
+        known.add(key)
+        added.append(line.strip())
+    if not added:
+        return 0
+    separator = "" if existing.endswith("\n") or not existing else "\n"
+    block = f"{separator}\n## {marker}\n" + "\n".join(added) + "\n"
+    path.write_text(existing + block, encoding="utf-8")
+    return len(added)
+
+
+# --------------------------------------------------------------------------
 # Traduction facultative
 # --------------------------------------------------------------------------
 
@@ -416,25 +523,72 @@ def main(argv: list[str]) -> int:
                         help="traduire en français via OPENAI_BASE_URL / TRANSLATE_MODEL")
     parser.add_argument("--merge", action="store_true", help="fusionner avec le corpus existant")
     parser.add_argument("--selftest", action="store_true", help="vérifications hors ligne")
+    parser.add_argument("--queries", metavar="FICHIER",
+                        help="fichier de requêtes, une par ligne (commentaires # ignorés)")
+    parser.add_argument("--search", action="append", default=[], metavar="REQUÊTE",
+                        help="chercher des vidéos (répétable) : « tutoriel ferme à fer bedrock »")
+    parser.add_argument("--limit", type=int, default=20, help="vidéos par recherche (défaut 20)")
+    parser.add_argument("--search-only", action="store_true",
+                        help="ne garder que titres et extraits (aucun sous-titre téléchargé)")
+    parser.add_argument("--append-corpus", metavar="FICHIER",
+                        help="ajouter les phrases au corpus d'entraînement (corpus.txt)")
+    parser.add_argument("--marker", default="", help="titre de la section ajoutée au corpus")
     arguments = parser.parse_args(argv)
 
     if arguments.selftest:
         return selftest()
 
+    lines: list[str] = []
     identifiers = [identifier for identifier in (video_id(v) for v in arguments.videos) if identifier]
+
+    queries = list(arguments.search)
+    if arguments.queries:
+        path = Path(arguments.queries)
+        queries += [
+            line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+    if queries:
+        found_lines, found_ids = search_lines(queries, arguments.limit)
+        lines.extend(found_lines)
+        identifiers.extend(identifier for identifier in found_ids if identifier not in identifiers)
+        print(f"métadonnées : {len(found_lines)} phrases, {len(identifiers)} vidéos au total")
+
+    if queries and arguments.search_only:
+        if not lines:
+            parser.error("aucune phrase trouvée : YouTube a peut-être renvoyé une page vide")
+        target = Path(arguments.append_corpus) if arguments.append_corpus else None
+        if target:
+            marker = arguments.marker or time.strftime("youtube %Y-%m-%d %H:%M")
+            added = append_to_corpus(lines, target, marker)
+            print(f"{added} phrases ajoutées à {target}")
+        else:
+            for line in lines:
+                print(line)
+        return 0
+
     if not identifiers:
-        parser.error("aucune vidéo valide fournie (essayez --selftest)")
+        parser.error("aucune vidéo valide fournie (essayez --selftest ou --search)")
 
     corpus = build_corpus(identifiers, arguments.translate)
+    corpus["lines"] = clean_lines(list(lines) + list(corpus["lines"]))
     output = Path(arguments.out)
     if arguments.merge:
         corpus = merge_with_existing(corpus, output)
 
     output.write_text(json.dumps(corpus, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n{len(corpus['lines'])} lignes écrites dans {output}")
+
+    if arguments.append_corpus:
+        marker = arguments.marker or time.strftime("youtube %Y-%m-%d %H:%M")
+        added = append_to_corpus(corpus["lines"], Path(arguments.append_corpus), marker)
+        print(f"{added} phrases ajoutées à {arguments.append_corpus}")
+
     print("Chargez ce fichier dans l'application (onglet « Modèle ») ou copiez-le dans "
           "Sources/TechnoCore/Resources/corpus.json pour l'embarquer.")
     return 0
+
+
 
 
 if __name__ == "__main__":
