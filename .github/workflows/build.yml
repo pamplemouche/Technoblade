@@ -109,10 +109,8 @@ jobs:
       - name: Auto-test de l'outil YouTube
         run: python3 tools/ingest_youtube.py --selftest
 
-      # Le pont Bedrock est testé avec un faux module : la CI n'a besoin ni de
-      # RakNet natif, ni d'un compte Microsoft, ni d'un Realm.
-      - name: Pont Bedrock — protocole lignes JSON
-        run: node tools/bedrock-bridge-test.js
+      # Le pont Bedrock (Node) est testé dans le job « Validation des données » :
+      # l'image swift:6.2 n'embarque pas node.
 
       - name: Session autonome contre un faux serveur
         run: |
