@@ -26,6 +26,14 @@ jobs:
       - name: Compilation
         run: swift build -v 2>&1 | tail -40
 
+      # Les vues SwiftUI compilent sur Linux contre Sources/SwiftUIShim : la CI
+      # vérifie donc réellement l'app, pas seulement le cœur.
+      - name: Compilation de l'app macOS (vues comprises)
+        run: |
+          swift build --product TechnoBlade 2>&1 | tail -20
+          swift run TechnoBlade | tee /tmp/app.log
+          grep -q "nécessite macOS" /tmp/app.log
+
       - name: Tests unitaires et d'intégration
         run: swift test 2>&1 | tail -40
 
@@ -46,14 +54,19 @@ jobs:
           grep -q "Connecté à" /tmp/bot.log
           grep -Eq "blocs minés +: [1-9]" /tmp/server.log
 
-  macos-app:
-    name: Application macOS (SwiftUI)
-    # Les minutes de runner macOS ne sont pas incluses pour les dépôts privés :
-    # le job est donc désactivé par défaut. Définissez la variable de dépôt
+  app-macos:
+    name: App macOS (.app signé)
+    # La compilation de l'app est déjà vérifiée par core-linux (vues comprises,
+    # via SwiftUIShim). Ce job ajoute ce que Linux ne peut pas faire : le vrai
+    # SwiftUI, la compilation release et le bundle .app signé.
+    #
+    # Les runners macOS ne sont pas attribués aux dépôts privés sans minutes
+    # macOS : le job est donc conditionné. Définissez la variable de dépôt
     # ENABLE_MACOS_RUNNER=true (Settings > Secrets and variables > Actions >
-    # Variables), ou lancez `bash Scripts/package_app.sh` sur un Mac.
+    # Variables), ajoutez un runner auto-hébergé (variable MACOS_RUNNER), ou
+    # lancez `bash Scripts/package_app.sh` sur un Mac.
     if: vars.ENABLE_MACOS_RUNNER == 'true'
-    runs-on: macos-14
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-14' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -62,7 +75,7 @@ jobs:
           swift --version
           xcodebuild -version
 
-      - name: Compilation (release)
+      - name: Compilation (release, vrai SwiftUI)
         run: swift build -c release
 
       - name: Tests

@@ -46,3 +46,16 @@ Sans toolchain Swift, seul l'auto-test Python est exécutable.
 - Commentaires et messages d'erreur en français, code en anglais.
 - Pas de dépendance externe sans nécessité absolue.
 - Mettre à jour le README si une commande ou un réglage change.
+
+## Application macOS et compilation sous Linux
+
+- `TechnoApp` compile **des deux côtés** : vrai `SwiftUI` sur macOS, et
+  `Sources/SwiftUIShim` sous Linux (dépendance conditionnelle dans
+  `Package.swift`, `#if canImport(SwiftUI) / #elseif canImport(SwiftUIShim)`).
+- Toute nouvelle vue doit donc rester dans le sous-ensemble supporté par le shim.
+  Si une API manque, **ajoutez-la au shim** avec la même signature que SwiftUI
+  (c'est le contrat) plutôt que de contourner avec `#if os(macOS)`.
+- Le shim ne rend rien : il vérifie les types. Le rendu et le bundle `.app`
+  relèvent du job `app-macos` (ou d'un Mac).
+- Sous Linux, `swift run TechnoBlade` doit afficher « nécessite macOS » et sortir
+  avec le code 0 (la CI le vérifie).

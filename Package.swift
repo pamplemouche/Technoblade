@@ -1,6 +1,14 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// Sur macOS, TechnoApp utilise le vrai SwiftUI. Sur Linux, il compile les mêmes
+// sources contre SwiftUIShim : la CI vérifie ainsi la compilation des vues.
+#if os(Linux)
+let technoAppDependencies: [Target.Dependency] = ["TechnoCore", "SwiftUIShim"]
+#else
+let technoAppDependencies: [Target.Dependency] = ["TechnoCore"]
+#endif
+
 let package = Package(
     name: "TechnoBlade",
     platforms: [
@@ -20,7 +28,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "TechnoApp",
-            dependencies: ["TechnoCore"]
+            dependencies: technoAppDependencies
+        ),
+        .target(
+            name: "SwiftUIShim"
         ),
         .executableTarget(
             name: "TechnoHeadless",
