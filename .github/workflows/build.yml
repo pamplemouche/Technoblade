@@ -48,22 +48,61 @@ jobs:
           grep -q "réponses ancrées dans le wiki" /tmp/mind.log
           ! grep -q "0/[0-9]* réponses" /tmp/mind.log
 
+      # L'image swift:6.2 n'a pas curl : on interroge l'API avec python3, déjà
+      # présent pour les outils du dépôt.
       - name: Serveur mobile — fumée HTTP
         run: |
           swift run technoserver --port 8791 > /tmp/technoserver.log 2>&1 &
           SERVER_PID=$!
-          for attempt in $(seq 1 40); do
-            curl -sf http://127.0.0.1:8791/health > /dev/null && break
-            sleep 1
-          done
-          curl -sf http://127.0.0.1:8791/health | grep -q '"ok":true'
-          curl -sf http://127.0.0.1:8791/status | grep -q '"state":"stopped"'
-          curl -sf -X POST http://127.0.0.1:8791/instructions \
-            -H 'content-type: application/json' \
-            -d '{"text":"À quelle couche est le diamant ?"}' | tee /tmp/answer.json
-          grep -q '"source":"knowledge"' /tmp/answer.json
-          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/realms)
-          test "$code" = "401"
+          python3 - <<'PY'
+          import json, sys, time, urllib.request
+
+          BASE = "http://127.0.0.1:8791"
+
+
+          def call(path, payload=None, timeout=10):
+              data = None if payload is None else json.dumps(payload).encode()
+              request = urllib.request.Request(
+                  BASE + path, data=data, headers={"content-type": "application/json"}
+              )
+              with urllib.request.urlopen(request, timeout=timeout) as response:
+                  return response.status, json.loads(response.read() or b"{}")
+
+
+          for attempt in range(60):
+              try:
+                  status, health = call("/health")
+                  break
+              except Exception:
+                  time.sleep(1)
+          else:
+              sys.exit("le serveur n'a jamais répondu")
+
+          assert status == 200 and health["ok"] is True, health
+          print("health :", health)
+
+          _, state = call("/status")
+          assert state["bot"]["state"] == "stopped", state["bot"]
+          assert state["mind"] and state["mind"]["parameters"] > 1000, state["mind"]
+          print("status :", state["bot"], state["mind"])
+
+          _, answer = call("/instructions", {"text": "À quelle couche est le diamant ?"})
+          assert answer["source"] == "knowledge", answer
+          assert "Diamant" in answer["citations"], answer
+          print("instructions :", answer["text"][:90])
+
+          try:
+              call("/realms")
+          except urllib.error.HTTPError as error:
+              assert error.code == 401, error.code
+              print("realms sans compte : 401 (attendu)")
+          else:
+              sys.exit("les Realms doivent exiger un compte")
+
+          _, logs = call("/logs")
+          assert logs["entries"], logs
+          print("journal :", len(logs["entries"]), "entrées")
+          PY
           kill $SERVER_PID || true
           cat /tmp/technoserver.log
 
@@ -175,10 +214,13 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           model = json.loads(pathlib.Path("Sources/TechnoMind/Resources/mind.json").read_text())
+          symbols = model["vocabulary"]["symbols"]
           chunks = [json.loads(line) for line in pathlib.Path("Sources/TechnoMind/Resources/wiki.jsonl").read_text().splitlines() if line.strip()]
-          print(f"modèle : {model['config']['contextLength']} caractères de contexte, {len(model['vocabulary']['characters'])} caractères connus")
-          print(f"wiki : {len(chunks)} fiches")
+          print(f"modèle : {len(symbols)} symboles, poids présents : {bool(model.get('checkpoint'))}")
+          print(f"wiki : {len(chunks)} fiches, {len({c['title'] for c in chunks})} titres")
+          assert model.get("checkpoint"), "poids du modèle absents"
           assert len(chunks) >= 40
+          assert all(c["title"] and c["text"] for c in chunks)
           PY
 
   mobile:
