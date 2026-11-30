@@ -142,6 +142,7 @@ class Session:
         self.dig_count = 0
         self.chat_lines: list[str] = []
         self.blocks = {}
+        self.closed = False
 
     def read_packet(self):
         length = read_varint(self.connection)
@@ -166,7 +167,12 @@ class Session:
                 body = varint(len(body)) + zlib.compress(body)
             else:
                 body = varint(0) + body
-        self.connection.sendall(varint(len(body)) + body)
+        try:
+            self.connection.sendall(varint(len(body)) + body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Le client s'est déconnecté (fin de session) : ce n'est pas une
+            # erreur du serveur, et la CI ne doit pas échouer pour autant.
+            self.closed = True
 
     def _read_exact(self, count: int) -> bytes | None:
         buffer = b""
@@ -273,9 +279,13 @@ def serve(port: int, seconds: float) -> None:
         if time.time() - last_keep_alive > 5:
             session.send(CB_KEEP_ALIVE, struct.pack(">q", int(time.time())))
             last_keep_alive = time.time()
+        if session.closed:
+            break
         try:
             packet = session.read_packet()
         except socket.timeout:
+            break
+        except (BrokenPipeError, ConnectionResetError):
             break
         if packet is None:
             break
