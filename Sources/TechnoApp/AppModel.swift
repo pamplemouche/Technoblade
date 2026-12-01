@@ -2,9 +2,11 @@ import Foundation
 import TechnoCore
 #if canImport(SwiftUI)
 import SwiftUI
+#elseif canImport(SwiftUIShim)
+import SwiftUIShim
 #endif
 
-#if canImport(SwiftUI) && os(macOS)
+#if canImport(SwiftUI) || canImport(SwiftUIShim)
 
 @MainActor
 final class AppModel: ObservableObject {

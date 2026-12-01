@@ -1,0 +1,81 @@
+name: ios
+
+# Compile l'app iPhone en .ipa NON signé (sideload via AltStore/Sideloadly ou
+# signature avec votre propre certificat). Aucun secret n'est nécessaire :
+# CODE_SIGNING_ALLOWED=NO produit un binaire signé ad-hoc, utilisable seulement
+# après re-signature par l'utilisateur.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: IPA (non signé)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Dépendances JavaScript
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: Types et tests
+        working-directory: mobile
+        run: |
+          npx tsc --noEmit
+          npm test
+
+      - name: Projet Xcode (Expo prebuild)
+        working-directory: mobile
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Pods
+        working-directory: mobile/ios
+        run: pod install --repo-update
+
+      - name: Compilation
+        working-directory: mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace TechnoBlade.xcworkspace \
+            -scheme TechnoBlade \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            build | tee /tmp/xcodebuild.log | tail -30
+          test -d build/Build/Products/Release-iphoneos/TechnoBlade.app
+
+      - name: Empaqueter l'IPA
+        working-directory: mobile/ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/TechnoBlade.app Payload/
+          zip -qry technoblade-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: technoblade-ios-unsigned
+          path: mobile/ios/technoblade-unsigned.ipa
+          retention-days: 14

@@ -1,0 +1,261 @@
+/**
+ * Connexion Microsoft et Realms Bedrock, contre un **vrai** serveur HTTP local :
+ * les requêtes, les en-têtes et les corps sont vérifiés tels qu'ils partent.
+ */
+
+import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
+import { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { Account, AuthError, MicrosoftAuth } from '../src/auth/microsoft';
+import { RealmsClient, RealmsError } from '../src/auth/realms';
+
+interface Call {
+  method: string;
+  path: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+
+type Handler = (call: Call) => { status: number; body: unknown } | undefined;
+
+const running: Server[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    running.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+  );
+});
+
+async function serve(handler: Handler): Promise<{ base: string; calls: Call[] }> {
+  const calls: Call[] = [];
+  const server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk.toString();
+    });
+    request.on('end', () => {
+      const call: Call = { method: request.method ?? 'GET', path: request.url ?? '/', headers: request.headers, body };
+      calls.push(call);
+      const answer = handler(call);
+      if (!answer) {
+        response.writeHead(404, { 'content-type': 'application/json' });
+        response.end('{}');
+        return;
+      }
+      response.writeHead(answer.status, { 'content-type': 'application/json' });
+      response.end(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  running.push(server);
+  const { port } = server.address() as AddressInfo;
+  return { base: `http://127.0.0.1:${port}`, calls };
+}
+
+function endpointsFor(base: string) {
+  return {
+    deviceCode: `${base}/devicecode`,
+    token: `${base}/token`,
+    xboxUserAuth: `${base}/xbl`,
+    xsts: `${base}/xsts`,
+    realmsBase: `${base}/realms`,
+  };
+}
+
+const TOKENS = {
+  xbl: { Token: 'xbl-token', DisplayClaims: { xui: [{ uhs: 'user-hash', gtg: 'Blade', xid: '2535405000000000' }] } },
+  xsts: { Token: 'xsts-token', DisplayClaims: { xui: [{ uhs: 'user-hash', gtg: 'Blade', xid: '2535405000000000' }] } },
+};
+
+function fullLogin(base: string) {
+  return serve((call) => {
+    if (call.path === '/devicecode') {
+      return {
+        status: 200,
+        body: {
+          device_code: 'dev-code',
+          user_code: 'ABCD-1234',
+          verification_uri: 'https://microsoft.com/link',
+          expires_in: 900,
+          interval: 5,
+          message: 'Saisissez ABCD-1234',
+        },
+      };
+    }
+    if (call.path === '/token') {
+      if (call.body.includes('grant_type=refresh_token')) {
+        return { status: 200, body: { access_token: 'ms-refreshed', refresh_token: 'refresh-2' } };
+      }
+      return { status: 200, body: { access_token: 'ms-token', refresh_token: 'refresh-1' } };
+    }
+    if (call.path === '/xbl') return { status: 200, body: TOKENS.xbl };
+    if (call.path === '/xsts') return { status: 200, body: TOKENS.xsts };
+    return undefined;
+  });
+}
+
+describe('MicrosoftAuth — code d’appareil', () => {
+  it('demande un code avec le client public et la portée Xbox', async () => {
+    const { base, calls } = await fullLogin('');
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const code = await auth.startDeviceCode();
+
+    expect(code).toMatchObject({ deviceCode: 'dev-code', userCode: 'ABCD-1234', interval: 5, expiresIn: 900 });
+    const form = new URLSearchParams(calls[0].body);
+    expect(form.get('client_id')).toBe('00000000402b5328');
+    expect(form.get('scope')).toBe('service::user.auth.xboxlive.com::MBI_SSL');
+  });
+
+  it('reste en attente tant que le joueur n’a pas validé le code', async () => {
+    const { base } = await serve((call) => {
+      if (call.path === '/token') return { status: 400, body: { error: 'authorization_pending' } };
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+    expect(await auth.poll('dev-code')).toEqual({ status: 'pending' });
+  });
+
+  it('échange le jeton Microsoft contre un compte Xbox (XBL puis XSTS)', async () => {
+    const { base, calls } = await fullLogin('');
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const state = await auth.poll('dev-code');
+
+    expect(state.status).toBe('connected');
+    const account = state.status === 'connected' ? state.account : null;
+    expect(account).toMatchObject({
+      gamertag: 'Blade',
+      xuid: '2535405000000000',
+      userHash: 'user-hash',
+      xstsToken: 'xsts-token',
+      refreshToken: 'refresh-1',
+    });
+
+    const xbl = JSON.parse(calls.find((call) => call.path === '/xbl')!.body);
+    expect(xbl.Properties.RpsTicket).toBe('d=ms-token');
+    expect(xbl.Properties.SiteName).toBe('user.auth.xboxlive.com');
+
+    const xsts = JSON.parse(calls.find((call) => call.path === '/xsts')!.body);
+    expect(xsts.Properties.UserTokens).toEqual(['xbl-token']);
+    // Audience Bedrock : c'est elle qui ouvre `pocket.realms.minecraft.net`.
+    expect(xsts.RelyingParty).toBe(`${base}/realms/`);
+  });
+
+  it('explique un code expiré et un refus du joueur', async () => {
+    const { base } = await serve((call) =>
+      call.path === '/token' ? { status: 400, body: { error: 'expired_token' } } : undefined,
+    );
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+    const state = await auth.poll('dev-code');
+    expect(state).toEqual({ status: 'failed', message: 'Code expiré, recommencez la connexion.' });
+  });
+
+  it('traduit l’absence de profil Xbox (XErr 2148916233)', async () => {
+    const { base } = await serve((call) => {
+      if (call.path === '/token') return { status: 200, body: { access_token: 'ms-token' } };
+      if (call.path === '/xbl') return { status: 200, body: TOKENS.xbl };
+      if (call.path === '/xsts') return { status: 401, body: { XErr: 2148916233 } };
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    await expect(auth.poll('dev-code')).rejects.toMatchObject({
+      code: 'server',
+      message: expect.stringContaining('profil Xbox'),
+    });
+  });
+
+  it('renouvelle le jeton sans redemander de code', async () => {
+    const { base, calls } = await fullLogin('');
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const renewed = await auth.refresh('refresh-1');
+
+    expect(renewed.refreshToken).toBe('refresh-2');
+    expect(renewed.xstsToken).toBe('xsts-token');
+    const form = new URLSearchParams(calls.find((call) => call.path === '/token')!.body);
+    expect(form.get('grant_type')).toBe('refresh_token');
+    expect(form.get('refresh_token')).toBe('refresh-1');
+  });
+
+  it('signale un jeton de rafraîchissement refusé', async () => {
+    const { base } = await serve((call) =>
+      call.path === '/token' ? { status: 400, body: { error: 'invalid_grant' } } : undefined,
+    );
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+    await expect(auth.refresh('vieux')).rejects.toBeInstanceOf(AuthError);
+  });
+});
+
+const ACCOUNT: Account = {
+  gamertag: 'Blade',
+  xuid: '2535405000000000',
+  userHash: 'user-hash',
+  xstsToken: 'xsts-token',
+  refreshToken: 'refresh-1',
+  obtainedAt: Date.now(),
+};
+
+describe('RealmsClient — Realms Bedrock', () => {
+  it('liste les Realms avec le jeton XSTS et la version du client', async () => {
+    const { base, calls } = await serve((call) =>
+      call.path === '/realms/worlds'
+        ? {
+            status: 200,
+            body: {
+              servers: [
+                { id: 1234, name: 'Ferme du Blade', state: 'OPEN', playerCount: 2, maxPlayers: 10 },
+                { id: 5678, name: 'Hiver', state: 'CLOSED' },
+              ],
+            },
+          }
+        : undefined,
+    );
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    const list = await client.list(ACCOUNT);
+
+    expect(list).toEqual([
+      { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 2, maxPlayers: 10, address: undefined },
+      { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10, address: undefined },
+    ]);
+    expect(calls[0].headers.authorization).toBe('Bearer xsts-token');
+    expect(calls[0].headers['client-version']).toBe('1.21.1');
+  });
+
+  it('résout l’adresse d’un Realm ouvert', async () => {
+    const { base, calls } = await serve((call) =>
+      call.path === '/realms/worlds/1234/join' ? { status: 200, body: { address: '51.79.1.2:19132' } } : undefined,
+    );
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    const address = await client.joinAddress(ACCOUNT, {
+      id: '1234',
+      name: 'Ferme du Blade',
+      state: 'OPEN',
+      playerCount: 0,
+      maxPlayers: 10,
+    });
+
+    expect(address).toBe('51.79.1.2:19132');
+    expect(calls[0].method).toBe('POST');
+  });
+
+  it('refuse de demander l’adresse d’un Realm fermé', async () => {
+    const { base, calls } = await serve(() => undefined);
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    await expect(
+      client.joinAddress(ACCOUNT, { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10 }),
+    ).rejects.toBeInstanceOf(RealmsError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('signale un jeton refusé (401)', async () => {
+    const { base } = await serve(() => ({ status: 401, body: { errorMsg: 'unauthorized' } }));
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    await expect(client.list(ACCOUNT)).rejects.toMatchObject({ code: 'unauthorized' });
+  });
+});

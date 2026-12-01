@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Console Technoblade</title>
+  <meta name="description" content="Console de pilotage du bot Technoblade : Realms Bedrock, serveurs Java, esprit neuronal." />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐷</text></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="crown" aria-hidden="true">♛</span>
+      <div>
+        <h1>Technoblade</h1>
+        <p>Console de pilotage — Realms Bedrock &amp; serveurs Java</p>
+      </div>
+    </div>
+    <div class="server-config">
+      <label for="server-url">Serveur</label>
+      <input id="server-url" type="url" placeholder="http://localhost:8787" spellcheck="false" />
+      <button id="connect-server" class="btn">Connecter</button>
+      <span id="server-dot" class="dot" title="état du serveur"></span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card" id="card-status">
+      <h2>État</h2>
+      <dl class="facts">
+        <dt>Bot</dt><dd id="bot-state">—</dd>
+        <dt>Cible</dt><dd id="bot-target">—</dd>
+        <dt>Compte</dt><dd id="account">non connecté</dd>
+        <dt>Esprit</dt><dd id="mind">—</dd>
+        <dt>Bedrock</dt><dd id="bedrock">—</dd>
+      </dl>
+      <div class="row">
+        <button id="refresh" class="btn ghost">Rafraîchir</button>
+        <button id="stop-bot" class="btn danger">Arrêter le bot</button>
+      </div>
+    </section>
+
+    <section class="card" id="card-auth">
+      <h2>Compte Microsoft</h2>
+      <p class="hint">Nécessaire pour les Realms. Un code à recopier sur microsoft.com/link suffit :
+        le mot de passe ne transite jamais par cette page.</p>
+      <div class="row">
+        <button id="start-auth" class="btn">Obtenir un code</button>
+        <button id="logout" class="btn ghost">Déconnecter</button>
+      </div>
+      <div id="device-box" class="device hidden">
+        <p>Code : <strong id="device-code">—</strong></p>
+        <p><a id="device-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">Ouvrir microsoft.com/link</a></p>
+        <p id="device-state" class="hint"></p>
+      </div>
+    </section>
+
+    <section class="card" id="card-realms">
+      <h2>Realms</h2>
+      <div class="row">
+        <button id="load-realms" class="btn ghost">Charger mes Realms</button>
+      </div>
+      <ul id="realm-list" class="list"></ul>
+    </section>
+
+    <section class="card" id="card-java">
+      <h2>Serveur Java</h2>
+      <p class="hint">Le client Java est natif (aucun pont) : idéal pour tester sans compte.</p>
+      <div class="row">
+        <input id="java-host" type="text" value="127.0.0.1" spellcheck="false" aria-label="hôte" />
+        <input id="java-port" type="number" value="25565" min="1" max="65535" aria-label="port" />
+        <button id="start-java" class="btn">Rejoindre</button>
+      </div>
+    </section>
+
+    <section class="card wide" id="card-chat">
+      <h2>Parler à Technoblade</h2>
+      <div class="row">
+        <input id="message" type="text" placeholder="Salut Techno, on construit une ferme à fer ?" />
+        <button id="send" class="btn">Envoyer</button>
+      </div>
+      <div class="row wrap">
+        <button class="btn ghost" data-action="walk" data-seconds="3">Marcher 3 s</button>
+        <button class="btn ghost" data-action="dig">Miner devant</button>
+        <button class="btn ghost" data-action="wait" data-seconds="1">Attendre</button>
+        <span class="hint">Actions de jeu (Bedrock : marche et minage ; Java : via l'agent).</span>
+      </div>
+      <div id="answer" class="answer hidden"></div>
+    </section>
+
+    <section class="card wide" id="card-logs">
+      <h2>Journal en direct</h2>
+      <div class="row">
+        <label class="hint"><input id="autoscroll" type="checkbox" checked /> défilement automatique</label>
+        <button id="clear-logs" class="btn ghost">Vider</button>
+      </div>
+      <pre id="logs" aria-live="polite"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <p>Projet de fan, non officiel, sans lien avec Mojang, Microsoft ni la famille de Technoblade.
+      Aucun contenu des vidéos n'est redistribué : seules des phrases publiques de description sont utilisées.</p>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,178 @@
+/**
+ * Couche RakNet : handshake, datagrammes fiables, ordre, découpage, renvois.
+ *
+ * Tout passe par de vrais datagrammes UDP sur la boucle locale.
+ */
+
+import { afterEach, describe, expect, it } from 'vitest';
+import { ByteReader } from '../src/bedrock/buffer';
+import { PACKET, RakNetClient, decodeAcks, decodeFrame, isAckPacket, RELIABILITY } from '../src/bedrock/raknet';
+import { NodeUdpSocket } from './helpers/nodeUdp';
+import { FakeRakNetServer, startFakeRakNetServer as startRakNet } from './helpers/fakeRaknet';
+
+const sockets: NodeUdpSocket[] = [];
+const servers: FakeRakNetServer[] = [];
+const clients: RakNetClient[] = [];
+
+afterEach(async () => {
+  clients.splice(0).forEach((client) => client.close());
+  sockets.splice(0).forEach((socket) => socket.close());
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+async function connect(options: { mtu?: number; resendMs?: number } = {}) {
+  const server = await startRakNet({ mtu: options.mtu });
+  servers.push(server);
+  const socket = new NodeUdpSocket();
+  await socket.bind();
+  sockets.push(socket);
+  const client = new RakNetClient(socket, {
+    mtu: options.mtu ?? 1400,
+    timeoutMs: 2_000,
+    layer: { resendMs: options.resendMs ?? 80, tickMs: 20, maxAttempts: 5 },
+  });
+  clients.push(client);
+  const connection = await client.connect('127.0.0.1', server.port);
+  // Un client n'est utilisable que lorsque le serveur a accepté la connexion.
+  await until(() => server.connected);
+  return { server, client, connection };
+}
+
+/** Datagrammes de jeu : en-tête 0x80 (et non hors connexion ou accusé). */
+function gameDatagrams(server: FakeRakNetServer): Uint8Array[] {
+  return server.rawDatagrams.filter((packet) => !isAckPacket(packet) && packet[0] !== PACKET.OPEN_CONNECTION_REQUEST_1 && packet[0] !== PACKET.OPEN_CONNECTION_REQUEST_2);
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function until(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('condition jamais atteinte');
+    await wait(20);
+  }
+}
+
+describe('handshake RakNet', () => {
+  it('négocie le MTU, récupère le guid du serveur et se connecte', async () => {
+    const { server, client, connection } = await connect();
+
+    expect(connection.mtu).toBe(1400);
+    expect(connection.serverGuid).toBe(server.serverGuid);
+    expect(connection.security).toBe(false);
+    expect(client.isConnected).toBe(true);
+    await until(() => server.connected);
+  });
+
+  it('envoie les quatre messages du handshake dans l’ordre', async () => {
+    const { server } = await connect();
+    await until(() => server.connected);
+
+    // Les deux premiers messages sont hors connexion (en clair), les deux
+    // suivants voyagent encapsulés dans des datagrammes fiables.
+    const offline = server.rawDatagrams.map((packet) => packet[0]).filter((id) => id === PACKET.OPEN_CONNECTION_REQUEST_1 || id === PACKET.OPEN_CONNECTION_REQUEST_2);
+    expect(offline).toEqual([PACKET.OPEN_CONNECTION_REQUEST_1, PACKET.OPEN_CONNECTION_REQUEST_2]);
+    expect(server.payloadIds.slice(0, 2)).toEqual([PACKET.CONNECTION_REQUEST, PACKET.NEW_INCOMING_CONNECTION]);
+  });
+
+  it('porte le magic RakNet et le guid du client dans la demande de connexion', async () => {
+    const { server, client } = await connect();
+    await until(() => server.connected);
+
+    const request2 = server.rawDatagrams.find((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_2)!;
+    expect(Array.from(request2.subarray(1, 17))).toEqual([
+      0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
+    ]);
+    const reader = new ByteReader(request2.subarray(1 + 16 + 7 + 2));
+    expect(reader.u64be()).toBe(client.clientGuid);
+  });
+});
+
+describe('datagrammes fiables', () => {
+  it('achemine un paquet de jeu vers le serveur et l’accuse', async () => {
+    const { server, client } = await connect();
+
+    client.send(new TextEncoder().encode('bonjour'));
+
+    await until(() => server.messages().length === 1);
+    expect(server.messages()).toEqual(['bonjour']);
+    // Le serveur accuse réception : le client peut oublier le datagramme.
+    await until(() => server.sentDatagrams.some((packet) => isAckPacket(packet)));
+  });
+
+  it('reçoit un paquet du serveur et lui répond par un ACK', async () => {
+    const { server, client } = await connect();
+    const received: string[] = [];
+    client.onGamePacket = (payload) => received.push(new TextDecoder().decode(payload));
+
+    server.send('salut du realm');
+
+    await until(() => received.length === 1);
+    expect(received).toEqual(['salut du realm']);
+    await until(() => server.rawDatagrams.some((packet) => isAckPacket(packet) && decodeAcks(packet).length > 0));
+  });
+
+  it('découpe un gros paquet en fragments puis le recompose', async () => {
+    const { server, client } = await connect({ mtu: 400 });
+    const payload = new Uint8Array(3_000).map((_, index) => index % 251);
+
+    client.send(payload);
+
+    await until(() => server.gamePackets.length === 1);
+    expect(server.gamePackets[0]).toHaveLength(payload.length);
+    expect(Array.from(server.gamePackets[0])).toEqual(Array.from(payload));
+
+    // Les datagrammes portent bien le drapeau de fragmentation.
+    const split = gameDatagrams(server).some((packet) => {
+      const reader = new ByteReader(packet.subarray(4));
+      return (reader.u8() & 0x10) !== 0;
+    });
+    expect(split).toBe(true);
+    expect(gameDatagrams(server).length).toBeGreaterThan(1);
+  });
+
+  it('renvoie un datagramme dont l’accusé est perdu, sans doublon', async () => {
+    const { server, client } = await connect({ resendMs: 60 });
+
+    server.dropAcks(1);
+    client.send(new TextEncoder().encode('à renvoyer'));
+
+    await until(() => server.messages().length === 1, 3_000);
+    await wait(200); // laisse le temps à un éventuel doublon d'arriver
+    expect(server.messages()).toEqual(['à renvoyer']);
+  });
+
+  it('remet dans l’ordre deux paquets arrivés à l’envers', async () => {
+    const { server, client } = await connect();
+    const received: string[] = [];
+    client.onGamePacket = (payload) => received.push(new TextDecoder().decode(payload));
+
+    server.holdDatagrams(2);
+    server.send('premier');
+    server.send('deuxième');
+    await wait(120);
+    server.releaseReversed();
+
+    await until(() => received.length === 2);
+    expect(received).toEqual(['premier', 'deuxième']);
+  });
+
+  it('marque les paquets de jeu comme fiables et ordonnés', async () => {
+    const { server, client } = await connect();
+
+    client.send(new TextEncoder().encode('en-tête'));
+
+    await until(() => server.gamePackets.length === 1);
+    const datagram = gameDatagrams(server)[0];
+    const reader = new ByteReader(datagram);
+    reader.u8(); // en-tête 0x80
+    reader.u24le(); // séquence
+    const frame = decodeFrame(reader);
+    expect(frame.reliability).toBe(RELIABILITY.reliableOrdered);
+    expect(frame.orderingIndex).toBe(0);
+    expect(frame.orderingChannel).toBe(0);
+    expect(frame.reliableIndex).toBe(0);
+  });
+});

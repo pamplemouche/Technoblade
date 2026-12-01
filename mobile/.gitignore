@@ -1,0 +1,9 @@
+node_modules/
+.expo/
+dist/
+dist-native/
+dist-web/
+web-build/
+android/
+ios/
+*.log
