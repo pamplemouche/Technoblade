@@ -50,6 +50,8 @@ export interface Account {
   xuid: string;
   userHash: string;
   xstsToken: string;
+  /** Jeton Xbox Live brut : nécessaire pour une seconde audience (Minecraft). */
+  xblToken?: string;
   refreshToken?: string;
   /** Date (ms) d'obtention du jeton XSTS ; il expire en ~12 h. */
   obtainedAt: number;
@@ -69,7 +71,7 @@ export class AuthError extends Error {
   }
 }
 
-interface XBLToken {
+export interface XBLToken {
   token: string;
   userHash: string;
   gamertag: string;
@@ -194,9 +196,23 @@ export class MicrosoftAuth {
       xuid: xsts.xuid || xbl.xuid,
       userHash: xsts.userHash,
       xstsToken: xsts.token,
+      xblToken: xbl.token,
       refreshToken,
       obtainedAt: Date.now(),
     };
+  }
+
+  /**
+   * Jeton XSTS pour une autre audience. Bedrock en demande deux : les Realms
+   * (`pocket.realms`) pour l'API, et `multiplayer.minecraft.net` pour se faire
+   * signer une chaîne d'identité et rejoindre le monde.
+   */
+  async xstsFor(relyingParty: string, account: Account): Promise<XBLToken> {
+    if (!account.xblToken) {
+      throw new AuthError('xbl', 'Jeton Xbox Live absent : reconnectez le compte Microsoft.');
+    }
+    const token = await this.xstsToken(account.xblToken, account.userHash, relyingParty);
+    return { ...token, userHash: token.userHash || account.userHash };
   }
 
   private async xboxLiveToken(msAccessToken: string): Promise<XBLToken> {
@@ -211,13 +227,17 @@ export class MicrosoftAuth {
     });
   }
 
-  private async xstsToken(userToken: string, userHash: string): Promise<XBLToken> {
+  private async xstsToken(
+    userToken: string,
+    userHash: string,
+    relyingParty = `${this.endpoints.realmsBase}/`,
+  ): Promise<XBLToken> {
     const token = await this.tokenRequest(
       this.endpoints.xsts,
       {
         Properties: { SandboxId: 'RETAIL', UserTokens: [userToken] },
         // Realms **Bedrock** : c'est cette audience qui autorise `pocket.realms`.
-        RelyingParty: `${this.endpoints.realmsBase}/`,
+        RelyingParty: relyingParty,
         TokenType: 'JWT',
       },
       (body) => {

@@ -29,6 +29,11 @@ export interface LoginOptions {
   serverAddress: string;
   deviceOS?: number;
   language?: string;
+  /**
+   * Chaîne signée par Mojang (`multiplayer.minecraft.net`). Absente en hors
+   * ligne : le client signe alors lui-même son jeton d'identité.
+   */
+  chain?: string[];
 }
 
 const TITLE_ID = '89692877';
@@ -100,9 +105,9 @@ export interface LoginPacket {
 }
 
 export function buildLoginPacket(options: LoginOptions): LoginPacket {
-  const identity = buildIdentityChain(options);
   const client = buildUserChain(options);
-  const chain = [identity];
+  const chain =
+    options.chain && options.chain.length > 0 ? options.chain : [buildIdentityChain(options)];
 
   const encodedChain = usesNewIdentityFields(options.protocolVersion)
     ? JSON.stringify({ Certificate: JSON.stringify({ chain }), AuthenticationType: 2, Token: '' })

@@ -1,12 +1,12 @@
 /**
- * Parité avec l'esprit Swift : mêmes questions, mêmes fiches, mêmes refus.
- * Ces tests tournent sur les vrais assets embarqués (aucune simulation).
+ * L'esprit embarqué : faits du wiki, intentions conversationnelles, aveu honnête.
+ * Ces tests tournent sur les vrais assets de l'application (aucune simulation).
  */
 
 import { describe, expect, it } from "vitest";
 import { getMind, knowledgeSize } from "../src/brain";
 import { BM25Index, tokenize } from "../src/brain/bm25";
-import { tidy } from "../src/brain/mind";
+import { detectIntent } from "../src/brain/dialogue";
 
 const QUESTIONS = [
   "Comment on fabrique une pioche en pierre ?",
@@ -21,10 +21,8 @@ const QUESTIONS = [
 describe("esprit embarqué", () => {
   const mind = getMind();
 
-  it("embarque le wiki et les poids du réseau", () => {
+  it("embarque le wiki", () => {
     expect(knowledgeSize()).toBeGreaterThan(900);
-    expect(mind.parameterCount).toBe(29418);
-    expect(mind.vocabulary.size).toBe(90);
   });
 
   it("répond aux sept questions de référence depuis le wiki", () => {
@@ -43,31 +41,52 @@ describe("esprit embarqué", () => {
     expect(piston.text).toContain("douze");
   });
 
-  it("salue sans chercher dans le wiki", () => {
-    const answer = mind.reply("Bonjour, ça va ?");
-    expect(answer.source).toBe("model");
-    expect(answer.text.length).toBeGreaterThan(10);
-  });
-
   it("préfère la fiche dont le titre est exactement la question", () => {
     // « Piston collant » sort devant dans BM25, mais la question porte sur le
     // piston : c'est la fiche « Piston » qui doit répondre.
-    const answer = mind.reply("Combien de blocs un piston pousse-t-il ?");
-    expect(answer.citations[0]).toBe("Piston");
+    expect(mind.reply("Combien de blocs un piston pousse-t-il ?").citations[0]).toBe("Piston");
   });
 
-  it("laisse parler le réseau hors du wiki", () => {
-    const answer = mind.reply("Parle-moi de la politique française");
-    expect(answer.source).toBe("model");
-    expect(answer.text.length).toBeGreaterThan(10);
+  it("répond à une demande de langue au lieu de sortir une fiche", () => {
+    const answer = mind.reply("parle plus français");
+    expect(answer.source).toBe("dialogue");
     expect(answer.citations).toEqual([]);
+    expect(answer.text).toMatch(/français/i);
+    // Le défaut d'origine : la demande tombait sur la fiche « Axolotl ».
+    expect(answer.text).not.toMatch(/axolotl/i);
   });
 
-  it("génère des phrases stables et lisibles", () => {
-    const line = mind.generate("Comment farmer", 60);
-    expect(line.length).toBeGreaterThan(5);
-    expect(tidy("aaabc")).toBe("aabc");
-    expect(tidy("bonjour")).toBe("bonjour");
+  it("salue sans chercher dans le wiki", () => {
+    const answer = mind.reply("Bonjour, ça va ?");
+    expect(answer.source).toBe("dialogue");
+    expect(answer.text.length).toBeGreaterThan(10);
+  });
+
+  it("avoue quand la question ne mène nulle part", () => {
+    const answer = mind.reply("Parle-moi de la politique française");
+    expect(answer.source).toBe("fallback");
+    expect(answer.citations).toEqual([]);
+    expect(answer.text).toMatch(/pas compris|pas de fiche|Reformule/i);
+  });
+});
+
+describe("intentions", () => {
+  it("reconnaît les demandes de langue", () => {
+    expect(detectIntent("parle plus français")).toBe("language");
+    expect(detectIntent("tu peux répondre en français ?")).toBe("language");
+    expect(detectIntent("Parle français s'il te plaît")).toBe("language");
+  });
+
+  it("reconnaît identité, capacités et politesse", () => {
+    expect(detectIntent("qui es-tu ?")).toBe("identity");
+    expect(detectIntent("tu comprends ce que je dis ?")).toBe("capability");
+    expect(detectIntent("merci beaucoup")).toBe("thanks");
+    expect(detectIntent("au revoir")).toBe("farewell");
+  });
+
+  it("laisse les questions de jeu au wiki", () => {
+    expect(detectIntent("Comment fabriquer une pioche en pierre ?")).toBeNull();
+    expect(detectIntent("Où trouver du diamant ?")).toBeNull();
   });
 });
 

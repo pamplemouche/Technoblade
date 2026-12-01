@@ -40,6 +40,11 @@ jobs:
         working-directory: mobile
         run: npm ci --no-audit --no-fund
 
+      - name: Cohérence du savoir embarqué
+        run: |
+          python3 tools/build_knowledge.py --selftest
+          python3 tools/export_mobile_assets.py --check
+
       - name: Types et tests
         working-directory: mobile
         run: |

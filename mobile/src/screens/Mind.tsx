@@ -12,7 +12,7 @@ const SAMPLES = [
   'Comment vaincre le dragon de l’End ?'
 ];
 
-export function MindScreen({ session, parameters }: { session: LocalSession; parameters: number }) {
+export function MindScreen({ session }: { session: LocalSession }) {
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState<string | null>(null);
 
@@ -28,9 +28,9 @@ export function MindScreen({ session, parameters }: { session: LocalSession; par
       <Card>
         <SectionTitle>Esprit embarqué</SectionTitle>
         <Body muted>
-          {parameters.toLocaleString('fr-FR')} paramètres de réseau et {knowledgeSize()} fiches de wiki
-          sont dans l’application. Aucune requête ne part sur Internet : les réponses sont calculées
-          sur le téléphone.
+          {knowledgeSize()} fiches de wiki et des répliques écrites sont embarquées dans
+          l’application. Aucune requête ne part sur Internet : la réponse est calculée
+          sur le téléphone, et quand le wiki ne sait pas, le Blade le dit.
         </Body>
         <Field
           label="Ta question"

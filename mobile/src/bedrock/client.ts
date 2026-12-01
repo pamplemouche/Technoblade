@@ -16,7 +16,7 @@
  *   ← play_status(player_spawn)       → set_local_player_as_initialized
  */
 
-import { Cipher, createCipher, generateKeyPair } from './crypto';
+import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
 import { BedrockCodec, Packet, schemaForProtocol } from './codec';
 import { BedrockFraming } from './frame';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
@@ -46,6 +46,10 @@ export interface BedrockClientOptions {
   version?: string;
   deviceOS?: number;
   language?: string;
+  /** Paire de clés imposée : la chaîne signée par Mojang porte sa clé publique. */
+  keys?: KeyPair;
+  /** Chaîne d'identité signée par Mojang, pour un Realm ou un serveur officiel. */
+  chain?: string[];
 }
 
 export interface SpawnState {
@@ -102,10 +106,11 @@ export class BedrockClient {
     this.version = version || this.codec.version;
     this.framing = new BedrockFraming({ compressorInHeader: protocolVersion >= 649 });
 
-    const keys = generateKeyPair();
+    const keys = options.keys ?? generateKeyPair();
     this.loginOptions = {
       profile: options.profile,
       keys,
+      chain: options.chain,
       protocolVersion: this.codec.protocolVersion,
       version: this.version,
       serverAddress: `${options.host}:${options.port}`,

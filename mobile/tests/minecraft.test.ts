@@ -12,7 +12,7 @@ import { BotAgent } from "../src/mc/agent";
 import { JavaClient } from "../src/mc/client";
 import { openNodeTransport } from "./helpers/nodeTransport";
 
-const SERVER = resolve(__dirname, "../../tools/fake_minecraft_server.py");
+const SERVER = resolve(__dirname, "fixtures/fake_minecraft_server.py");
 let server: ChildProcessWithoutNullStreams | null = null;
 let output = "";
 

@@ -16,20 +16,15 @@ hommage.
 
 ## Contenus
 
-- `Sources/TechnoCore/Resources/corpus.json` : 135 phrases **écrites pour ce
-  projet** en français, dans l'esprit du personnage. Ce ne sont pas des citations
-  traduites de vidéos.
-- `tools/ingest_youtube.py` permet à l'utilisateur de construire son propre corpus
-  à partir de sous-titres qu'il a le droit d'utiliser. Le script ne conserve que
-  des phrases courtes (12–180 caractères) à des fins d'analyse de style, ne
-  redistribue aucun sous-titre complet et ne contourne aucun contrôle d'accès.
-  L'utilisateur reste responsable du respect des conditions d'utilisation de
-  YouTube et des droits des ayants droit.
-- `Sources/TechnoCore/Resources/blocks.json` : identifiants d'états de blocs
-  dérivés des données publiques de PrismarineJS/minecraft-data (MIT).
-- Les identifiants de paquets du protocole Minecraft proviennent des mêmes données
-  publiques. Minecraft est une marque de Mojang Studios ; ce projet n'est pas
-  affilié.
+- `mobile/src/brain/dialogue.ts` et `mobile/src/brain/voice.ts` : répliques
+  **écrites pour ce projet**, en français, dans l'esprit du personnage. Ce ne sont
+  pas des citations traduites de vidéos.
+- `mobile/assets/bedrock/*.json` : schémas de paquets dérivés des données
+  publiques de PrismarineJS/minecraft-data (MIT). Minecraft est une marque de
+  Mojang Studios ; ce projet n'est pas affilié.
+- `content/wiki.jsonl` : résumés de mécaniques de jeu, rédigés ou reformulés pour
+  ce projet à partir du wiki Minecraft français (CC BY-NC-SA), à des fins
+  encyclopédiques et non commerciales.
 
 ## Utilisation attendue
 

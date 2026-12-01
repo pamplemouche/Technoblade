@@ -1,28 +1,24 @@
 /**
- * Chargement du cerveau embarqué. Aucun appel réseau : les poids et le wiki
- * voyagent dans le binaire de l'application.
+ * Chargement du cerveau embarqué. Aucun appel réseau : le wiki voyage dans le
+ * binaire de l'application.
  */
 
-import mindArchive from "../../assets/mind.json";
 import wikiChunks from "../../assets/wiki.json";
 import { Chunk } from "./bm25";
-import { Mind, MindArchive } from "./mind";
+import { Mind } from "./mind";
 
 export * from "./bm25";
-export * from "./charLM";
+export * from "./dialogue";
 export * from "./mind";
-export { Vocabulary } from "./vocabulary";
 
 let cached: Mind | null = null;
 
 export function getMind(): Mind {
-  if (!cached) {
-    cached = Mind.fromArchive(mindArchive as unknown as MindArchive, wikiChunks as Chunk[]);
-  }
+  if (!cached) cached = Mind.fromChunks(wikiChunks as Chunk[]);
   return cached;
 }
 
-/** Nombre de fiches du wiki embarqué (affiché dans l'écran « Instance »). */
+/** Nombre de fiches du wiki embarqué (affiché dans l'écran « Esprit »). */
 export function knowledgeSize(): number {
   return (wikiChunks as Chunk[]).length;
 }

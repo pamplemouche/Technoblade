@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { BridgeClient, BridgeError, BridgeStatus } from '../api';
 import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
+import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../auth/mojang';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
 import { BedrockClient, BedrockStatus, SpawnState } from '../bedrock/client';
+import { KeyPair, generateKeyPair } from '../bedrock/crypto';
+import { Profile } from '../bedrock/login';
 import { parseEndpoint } from '../bedrock/ping';
 import { randomUuid } from '../bedrock/uuid';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
-import { loadServerUrl, saveServerUrl } from '../storage';
 import { colors, radius, spacing } from '../theme';
 
 interface Session {
@@ -18,6 +19,13 @@ interface Session {
   version: string;
   spawn: SpawnState | null;
   messages: string[];
+}
+
+/** Identité complète : la clé et la chaîne signée par Mojang vont ensemble. */
+interface Identity {
+  keys: KeyPair;
+  chain: string[];
+  profile: Profile;
 }
 
 const auth = new MicrosoftAuth();
@@ -32,12 +40,8 @@ export function AccountScreen() {
   const [realmList, setRealmList] = useState<Realm[] | null>(null);
   const [realmError, setRealmError] = useState<string | null>(null);
   const [loadingRealms, setLoadingRealms] = useState(false);
+  const [joining, setJoining] = useState<string | null>(null);
 
-  const [bridgeUrl, setBridgeUrl] = useState('');
-  const [bridgeDraft, setBridgeDraft] = useState('');
-  const [bridge, setBridge] = useState<BridgeStatus | null>(null);
-  const [bridgeError, setBridgeError] = useState<string | null>(null);
-  const [joinMessage, setJoinMessage] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [chatDraft, setChatDraft] = useState('');
   const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
@@ -49,45 +53,6 @@ export function AccountScreen() {
     accountStore.load().then(setAccount);
     return accountStore.subscribe(setAccount);
   }, []);
-
-  useEffect(() => {
-    loadServerUrl().then((url) => {
-      setBridgeUrl(url);
-      setBridgeDraft(url);
-    });
-  }, []);
-
-  const refreshBridge = useCallback(async (url: string) => {
-    if (!url) return;
-    try {
-      setBridge(await new BridgeClient(url).status());
-      setBridgeError(null);
-    } catch (failure) {
-      setBridge(null);
-      setBridgeError(failure instanceof BridgeError ? failure.message : 'pont injoignable');
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshBridge(bridgeUrl);
-  }, [bridgeUrl, refreshBridge]);
-
-  // MARK: - Connexion Microsoft
-
-  const startLogin = async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      const started = await auth.startDeviceCode();
-      setCode(started);
-      deadline.current = Date.now() + started.expiresIn * 1000;
-      await Linking.openURL(started.verificationUri).catch(() => undefined);
-    } catch (failure) {
-      setError(failure instanceof AuthError ? failure.message : 'Microsoft injoignable');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   useEffect(() => {
     if (!code || account) return;
@@ -119,10 +84,26 @@ export function AccountScreen() {
     return () => clearInterval(interval);
   }, [code, account]);
 
+  // MARK: - Connexion Microsoft
+
+  const startLogin = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const started = await auth.startDeviceCode();
+      setCode(started);
+      deadline.current = Date.now() + started.expiresIn * 1000;
+      await Linking.openURL(started.verificationUri).catch(() => undefined);
+    } catch (failure) {
+      setError(failure instanceof AuthError ? failure.message : 'Microsoft injoignable');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const logout = async () => {
     await accountStore.disconnect();
     setRealmList(null);
-    setJoinMessage(null);
   };
 
   // MARK: - Realms Bedrock
@@ -141,37 +122,59 @@ export function AccountScreen() {
     }
   };
 
-  const playOnRealm = async (realm: Realm) => {
-    setJoinMessage(null);
+  /**
+   * Le Realm vérifie une chaîne signée par Mojang : on présente notre clé au
+   * service `multiplayer.minecraft.net` avec un jeton XSTS pris pour lui, puis on
+   * ouvre la session RakNet avec cette même clé.
+   */
+  const identityFor = async (fresh: Account): Promise<Identity> => {
+    const keys = generateKeyPair();
+    const xsts = await auth.xstsFor(MULTIPLAYER_RELYING_PARTY, fresh);
+    const chain = await fetchMinecraftChain({
+      xstsToken: xsts.token,
+      userHash: xsts.userHash || fresh.userHash,
+      keys,
+    });
+    return {
+      keys,
+      chain,
+      profile: { name: fresh.gamertag || 'LeBlade', uuid: randomUuid(), xuid: fresh.xuid },
+    };
+  };
+
+  const joinRealm = async (realm: Realm) => {
     setRealmError(null);
+    setJoining(realm.id);
     try {
       const fresh = await accountStore.fresh();
       const address = await realms.joinAddress(fresh, realm);
-      if (!bridgeUrl) {
-        setJoinMessage(`Adresse du Realm : ${address}. Le pont n’est pas configuré : Bedrock demande RakNet (UDP), hors de portée du téléphone.`);
-        return;
-      }
-      const state = await new BridgeClient(bridgeUrl).startRealm(realm.id);
-      setJoinMessage(`Pont : ${state.state}${state.message ? ` — ${state.message}` : ''}`);
-      refreshBridge(bridgeUrl);
+      const endpoint = parseEndpoint(address);
+      const identity = await identityFor(fresh);
+      await openSession(endpoint.host, endpoint.port, realm.name, identity, `Realm de ${fresh.gamertag}`);
     } catch (failure) {
       setRealmError(
-        failure instanceof RealmsError || failure instanceof BridgeError || failure instanceof AuthError
+        failure instanceof RealmsError || failure instanceof AuthError
           ? failure.message
-          : 'Realm injoignable',
+          : failure instanceof Error
+            ? failure.message
+            : 'Realm injoignable',
       );
+    } finally {
+      setJoining(null);
     }
   };
 
-  /**
-   * Ouvre une vraie session Bedrock depuis le téléphone (RakNet + login + AES).
-   * Hors ligne uniquement : les Realms exigent la chaîne Xbox, pas encore branchée.
-   */
-  const openSession = async (host: string, port: number, label: string, note?: string) => {
+  /** Ouvre une vraie session Bedrock (RakNet, login, AES) depuis le téléphone. */
+  const openSession = async (
+    host: string,
+    port: number,
+    label: string,
+    identity?: Identity,
+    note?: string,
+  ) => {
     sessionClient.current?.close('session remplacée');
     sessionClient.current = null;
     setRealmError(null);
-    setJoinMessage(null);
 
     const state: Session = { realm: label, status: 'connecting', detail: note, version: '', spawn: null, messages: [] };
     const publish = () => setSession({ ...state, messages: [...state.messages] });
@@ -208,7 +211,9 @@ export function AccountScreen() {
         host,
         port,
         address: host,
-        profile: { name: 'LeBlade', uuid: randomUuid() },
+        profile: identity?.profile ?? { name: 'LeBlade', uuid: randomUuid() },
+        keys: identity?.keys,
+        chain: identity?.chain,
         deviceOS: Platform.OS === 'android' ? 1 : Platform.OS === 'ios' ? 2 : 7,
       });
       state.version = client.version;
@@ -217,24 +222,6 @@ export function AccountScreen() {
       state.status = 'error';
       state.detail = failure instanceof Error ? failure.message : 'connexion impossible';
       publish();
-    }
-  };
-
-  const joinRealm = async (realm: Realm) => {
-    try {
-      const fresh = await accountStore.fresh();
-      const address = await realms.joinAddress(fresh, realm);
-      const endpoint = parseEndpoint(address);
-      await openSession(
-        endpoint.host,
-        endpoint.port,
-        realm.name,
-        'Session hors ligne : un Realm exige la chaîne Xbox, pas encore branchée.',
-      );
-    } catch (failure) {
-      setRealmError(
-        failure instanceof RealmsError || failure instanceof AuthError ? failure.message : 'Realm injoignable',
-      );
     }
   };
 
@@ -260,12 +247,6 @@ export function AccountScreen() {
     sessionClient.current?.close('départ volontaire');
     sessionClient.current = null;
     setSession(null);
-  };
-
-  const applyBridge = async () => {
-    const trimmed = bridgeDraft.trim().replace(/\/$/, '');
-    setBridgeUrl(trimmed);
-    await saveServerUrl(trimmed);
   };
 
   return (
@@ -312,27 +293,28 @@ export function AccountScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.realmName}>{realm.name}</Text>
               <Text style={styles.realmMeta}>
-                {realm.state} · {realm.playerCount}/{realm.maxPlayers} · id {realm.id}
+                {realm.state} · {realm.playerCount}/{realm.maxPlayers}
               </Text>
             </View>
-            <View style={styles.actions}>
-              <Pressable onPress={() => joinRealm(realm)} style={styles.probeButton}>
-                <Text style={styles.probeText}>Session</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => playOnRealm(realm)}
-                style={[styles.playButton, !RealmsClient.isJoinable(realm) && { opacity: 0.4 }]}
-              >
-                <Text style={styles.playText}>Jouer</Text>
-              </Pressable>
-            </View>
+            <Pressable
+              onPress={() => joinRealm(realm)}
+              disabled={!RealmsClient.isJoinable(realm) || joining !== null}
+              style={[
+                styles.playButton,
+                (!RealmsClient.isJoinable(realm) || joining !== null) && { opacity: 0.4 },
+              ]}
+            >
+              <Text style={styles.playText}>{joining === realm.id ? '…' : 'Jouer'}</Text>
+            </Pressable>
           </View>
         ))}
         <ErrorText>{realmError}</ErrorText>
+
         <View style={styles.serverRow}>
-          <Field label="Serveur Bedrock" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
+          <Field label="Serveur Bedrock hors ligne" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
           <Button title="Se connecter" variant="secondary" onPress={openManualServer} />
         </View>
+
         {session ? (
           <View style={styles.probeBox}>
             <View style={styles.row}>
@@ -361,40 +343,6 @@ export function AccountScreen() {
             <Button title="Quitter la session" variant="danger" onPress={leaveSession} />
           </View>
         ) : null}
-        {joinMessage ? <Text style={styles.ok}>{joinMessage}</Text> : null}
-      </Card>
-
-      <Card>
-        <View style={styles.row}>
-          <SectionTitle>Pont Bedrock</SectionTitle>
-          <Badge label={bridge ? bridge.bot.state : 'hors ligne'} tone={bridge ? 'accent' : 'neutral'} />
-        </View>
-        <Body muted>
-          Un Realm exige la chaîne Xbox signée par Microsoft : le pont (ordinateur sur le même Wi-Fi,
-          `swift run technoserver`) s’en charge. L’app lui envoie l’identifiant du Realm. Pour un
-          serveur Bedrock hors ligne, utilisez le champ ci-dessus : le téléphone s’y connecte seul.
-        </Body>
-        <View style={styles.inline}>
-          <View style={{ flex: 1 }}>
-            <Field
-              label="Adresse du pont"
-              value={bridgeDraft}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              placeholder="http://192.168.1.10:8787"
-              onChangeText={setBridgeDraft}
-            />
-          </View>
-          <Button title="OK" variant="secondary" onPress={applyBridge} />
-        </View>
-        {bridge ? (
-          <Body muted>
-            {bridge.auth.connected ? `Pont connecté : ${bridge.auth.gamertag ?? 'compte lié'}` : 'Pont sans compte Microsoft'} ·{' '}
-            {bridge.capabilities.bedrock_realms ? 'pont Bedrock disponible' : bridge.capabilities.reason}
-          </Body>
-        ) : null}
-        <ErrorText>{bridgeError}</ErrorText>
       </Card>
     </ScrollView>
   );
@@ -412,7 +360,6 @@ function Row({ label, value }: { label: string; value: string }) {
 const styles = StyleSheet.create({
   content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  inline: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-end' },
   rowLabel: { color: colors.muted, fontSize: 13 },
   rowValue: { color: colors.text, fontSize: 13, fontWeight: '600' },
   codeBox: {
@@ -441,17 +388,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   playText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
-  ok: { color: colors.success, fontSize: 13 },
-  actions: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
-  probeButton: {
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceAlt,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  probeText: { color: colors.text, fontSize: 13 },
   serverRow: { gap: spacing.sm },
   probeBox: {
     backgroundColor: colors.surfaceAlt,
