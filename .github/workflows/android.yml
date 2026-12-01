@@ -46,6 +46,15 @@ jobs:
           npx tsc --noEmit
           npm test
 
+      # `bedrock-protocol` sert d'oracle : il vérifie nos chaînes JWT, dérive les
+      # mêmes clés et déchiffre nos paquets. Version figée pour que la CI ne
+      # change pas de serveur de référence sans qu'on le sache.
+      - name: Login Bedrock contre un serveur de référence
+        working-directory: mobile
+        run: |
+          npm i --no-save --no-audit --no-fund bedrock-protocol@3.44.0 prismarine-nbt@2.8.0
+          npx vitest run tests/bedrock-login.test.ts tests/nbt.test.ts
+
       - name: Projet Gradle (Expo prebuild)
         working-directory: mobile
         run: npx expo prebuild --platform android --no-install
