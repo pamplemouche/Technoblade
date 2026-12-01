@@ -6,7 +6,7 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Account, AuthError, MicrosoftAuth } from '../src/auth/microsoft';
+import { Account, AuthError, DEFAULT_ENDPOINTS, MicrosoftAuth } from '../src/auth/microsoft';
 import { RealmsClient, RealmsError } from '../src/auth/realms';
 
 interface Call {
@@ -105,6 +105,33 @@ describe('MicrosoftAuth — code d’appareil', () => {
     const form = new URLSearchParams(calls[0].body);
     expect(form.get('client_id')).toBe('00000000402b5328');
     expect(form.get('scope')).toBe('service::user.auth.xboxlive.com::MBI_SSL');
+    expect(form.get('response_type')).toBe('device_code');
+  });
+
+  it('demande le code à Live Connect, pas à Entra ID', () => {
+    // Entra ID ne connaît pas le client des lanceurs Minecraft : il répond
+    // « AADSTS700016 : application introuvable » et la connexion échoue.
+    expect(DEFAULT_ENDPOINTS.deviceCode).toBe('https://login.live.com/oauth20_connect.srf');
+    expect(DEFAULT_ENDPOINTS.token).toBe('https://login.live.com/oauth20_token.srf');
+  });
+
+  it('explique un refus d’Entra ID au lieu d’afficher le JSON brut', async () => {
+    const { base } = await serve((call) => {
+      if (call.path === '/devicecode') {
+        return {
+          status: 400,
+          body: {
+            error: 'unauthorized_client',
+            error_description:
+              "AADSTS700016: Application with identifier '00000000402b5328' was not found.\r\nTrace ID: abc",
+          },
+        };
+      }
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    await expect(auth.startDeviceCode()).rejects.toThrow(/AADSTS700016.*Live Connect/);
   });
 
   it('reste en attente tant que le joueur n’a pas validé le code', async () => {
