@@ -106,6 +106,11 @@ export class AgentRunner {
     this.emit(this.policy.order(action, seconds));
   }
 
+  /** Ordre en français (« coupe du bois », « mine du fer »…). */
+  hear(text: string): void {
+    this.emit(this.policy.hear(text));
+  }
+
   /** Une exception dans un minuteur ne doit pas emporter la session. */
   private every(ms: number, run: () => AgentLogEntry[]): void {
     this.timers.push(
@@ -120,9 +125,15 @@ export class AgentRunner {
   }
 
   private handleEvent(event: AgentEvent): void {
-    if (event.type === "chat") this.log("chat", event.text);
-    else if (event.type === "death") this.emit(this.policy.onDeath());
-    else this.log("error", event.message);
+    if (event.type === "chat") {
+      // Le message entendu va au journal, pas au serveur : l'écho n'aide personne.
+      this.onLog?.(this.entry("info", `« ${event.text} »`));
+      this.emit(this.policy.hear(event.text));
+    } else if (event.type === "death") {
+      this.emit(this.policy.onDeath());
+    } else {
+      this.log("error", event.message);
+    }
   }
 
   private emit(entries: AgentLogEntry[]): void {

@@ -40,4 +40,13 @@ export interface AgentPort {
   respawn(): void;
   /** Entité hostile la plus proche, s'il y en a une. */
   nearestHostile?(range: number): Vec3 | null;
+  /**
+   * Carte du monde. Absent quand le client ne sait pas décoder le terrain :
+   * la politique se rabat alors sur un comportement à l'aveugle, et le dit.
+   */
+  nearestBlock?(names: readonly string[], radius?: number): { position: Vec3; name: string } | null;
+  blockNameAt?(position: Vec3): string | null;
+  /** Joueur le plus proche, si le client le voit. */
+  nearestPlayer?(): Vec3 | null;
+  stopMoving?(): void;
 }

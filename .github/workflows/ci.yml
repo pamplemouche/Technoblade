@@ -59,7 +59,7 @@ jobs:
         working-directory: mobile
         run: |
           npm i --no-save --no-audit --no-fund bedrock-protocol@3.44.0 prismarine-nbt@2.8.0
-          npx vitest run tests/bedrock-login.test.ts tests/bedrock-world.test.ts tests/bedrock-agent.test.ts tests/nbt.test.ts
+          npx vitest run tests/bedrock-login.test.ts tests/bedrock-world.test.ts tests/bedrock-agent.test.ts tests/bedrock-sight.test.ts tests/chunk.test.ts tests/bedrock-map.test.ts tests/path.test.ts tests/agent-orders.test.ts tests/nbt.test.ts
 
       - name: Bundle JavaScript (Android + iOS)
         working-directory: mobile

@@ -54,11 +54,16 @@ describe('client Bedrock authentifié', () => {
     expect(client.spawn?.worldName).toBe('monde');
   });
 
-  it('signale son entité au serveur quand le joueur apparaît', () => {
+  it('signale son entité et demande le terrain quand le joueur apparaît', () => {
     const client = new SpyClient();
     client.feed('start_game', { runtime_entity_id: 7n, player_position: { x: 0, y: 0, z: 0 }, player_gamemode: 'creative', world_name: '' });
     client.feed('play_status', { status: 'player_spawn' });
-    expect(client.sent).toEqual([{ name: 'set_local_player_as_initialized', params: { runtime_entity_id: 7n } }]);
+
+    expect(client.sent).toEqual([
+      { name: 'set_local_player_as_initialized', params: { runtime_entity_id: 7n } },
+      // Sans cette demande, la plupart des serveurs n'envoient aucun chunk.
+      { name: 'request_chunk_radius', params: { chunk_radius: 5, max_radius: 5 } },
+    ]);
   });
 
   it('remonte la discussion et les déconnexions', () => {
