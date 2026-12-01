@@ -22,6 +22,8 @@ interface Session {
   messages: string[];
   /** Le Blade joue-t-il tout seul ? */
   autonomy: boolean;
+  /** Ce que la carte connaît : colonnes reçues et blocs annoncés. */
+  map: string;
   /** Dernières décisions de l'agent, la plus récente en tête. */
   journal: string[];
 }
@@ -49,6 +51,7 @@ export function AccountScreen() {
 
   const [session, setSession] = useState<Session | null>(null);
   const [chatDraft, setChatDraft] = useState('');
+  const [orderDraft, setOrderDraft] = useState('');
   const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
   const sessionClient = useRef<BedrockClient | null>(null);
   const sessionAgent = useRef<BedrockAgent | null>(null);
@@ -190,10 +193,17 @@ export function AccountScreen() {
       spawn: null,
       messages: [],
       autonomy: false,
+      map: 'aucune zone reçue',
       journal: [],
     };
-    const publish = () =>
+    const publish = () => {
+      const stats = client?.mapStats;
+      if (stats) {
+        state.map = `${stats.chunks} zone(s) · ${stats.blocks} bloc(s) annoncés`;
+        if (stats.errors > 0) state.map += ` · ${stats.errors} illisible(s)`;
+      }
       setSession({ ...state, messages: [...state.messages], journal: [...state.journal] });
+    };
 
     const startAgent = () => {
       if (!sessionAgent.current) {
@@ -227,6 +237,8 @@ export function AccountScreen() {
     client.onChat = (message: string) => {
       state.messages = [...state.messages.slice(-60), message];
       publish();
+      // Un ordre écrit dans le chat est exécuté tel quel par l'agent.
+      sessionAgent.current?.hear(message);
     };
     client.onError = (failure: Error) => {
       sessionAgent.current?.stop();
@@ -282,6 +294,17 @@ export function AccountScreen() {
     if (!message || !sessionClient.current) return;
     sessionClient.current.sendChat(message);
     setChatDraft('');
+  };
+
+  const sendOrder = (text: string) => {
+    const order = text.trim();
+    const agent = sessionAgent.current;
+    if (!order || !agent) return;
+    agent.hear(order);
+    setSession((current) =>
+      current ? { ...current, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) } : current
+    );
+    setOrderDraft('');
   };
 
   const toggleAutonomy = () => {
@@ -387,6 +410,7 @@ export function AccountScreen() {
                 : 'hors du monde'}
             </Text>
             {session.detail ? <Text style={styles.probeHint}>{session.detail}</Text> : null}
+            <Text style={styles.probeHint}>Carte : {session.map}</Text>
             <Button
               title={session.autonomy ? 'Reprendre la main' : 'Laisser jouer le Blade'}
               variant={session.autonomy ? 'secondary' : 'primary'}
@@ -400,6 +424,22 @@ export function AccountScreen() {
             ) : (
               <Text style={styles.probeHint}>Aucun message reçu pour l’instant.</Text>
             )}
+            <View style={styles.serverRow}>
+              <Field
+                label="Donner un ordre"
+                value={orderDraft}
+                onChangeText={setOrderDraft}
+                placeholder="mine du fer, coupe du bois, va au nord…"
+              />
+              <Button title="Ordonner" variant="primary" onPress={() => sendOrder(orderDraft)} />
+              <View style={styles.orderRow}>
+                {['Coupe du bois', 'Mine du fer', 'Viens', 'Stop'].map((label) => (
+                  <Pressable key={label} style={styles.orderChip} onPress={() => sendOrder(label)}>
+                    <Text style={styles.orderChipText}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
             <View style={styles.serverRow}>
               <Field label="Parler au nom du Blade" value={chatDraft} onChangeText={setChatDraft} placeholder="gg" />
               <Button title="Envoyer" variant="secondary" onPress={sendChat} />
@@ -462,4 +502,14 @@ const styles = StyleSheet.create({
   probeTitle: { color: colors.muted, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.6 },
   probeLine: { color: colors.text, fontSize: 14 },
   probeHint: { color: colors.muted, fontSize: 12 },
+  orderRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  orderChip: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+  },
+  orderChipText: { color: colors.text, fontSize: 12, fontWeight: '600' },
 });

@@ -25,6 +25,7 @@ import { RakNetClient } from './raknet';
 import { UdpSocket, createUdpSocket } from './udp';
 import { pingBedrockServer } from './ping';
 import { BedrockWorld, distanceTo } from './world';
+import { findPath } from '../agent/path';
 import { Vec3 } from '../agent/types';
 
 export type BedrockStatus =
@@ -79,7 +80,15 @@ export interface BlockAction {
 /** Vitesse de marche de l'agent, en blocs par tick (20 ticks/s). */
 const WALK_STEP = 0.22;
 const WALK_INTERVAL_MS = 50;
-const BREAK_MS = 250;
+/** Durée d'une casse avant `stop_break` : la survie casse plus lentement. */
+const BREAK_MS = 320;
+/** Rayon de recherche d'un chemin sur la carte. */
+const PATH_RADIUS = 40;
+/**
+ * Rayon de terrain demandé au serveur, en chunks. Assez pour voir venir
+ * (5 chunks = 80 blocs), assez petit pour tenir en mémoire sur un téléphone.
+ */
+const CHUNK_RADIUS = 5;
 
 export class BedrockClient {
   private socket: UdpSocket | null = null;
@@ -88,10 +97,13 @@ export class BedrockClient {
   private framing: BedrockFraming | null = null;
   private cipher: Cipher | null = null;
   private loginOptions: LoginOptions | null = null;
-  private tick = 0n;
+  private inputTick = 0n;
   private readonly listeners = new Set<(event: BedrockEvent) => void>();
   private walkTimer: ReturnType<typeof setInterval> | null = null;
   private walkTarget: Vec3 | null = null;
+  /** Points de passage calculés sur la carte, du plus proche au plus lointain. */
+  private path: Vec3[] = [];
+  private breaking: { position: Vec3; until: number } | null = null;
   private lastSentPosition: Vec3 = { x: 0, y: 64, z: 0 };
 
   status: BedrockStatus = 'idle';
@@ -194,7 +206,7 @@ export class BedrockClient {
       z: position.z - this.lastSentPosition.z,
     };
     this.lastSentPosition = { x: position.x, y: position.y, z: position.z };
-    this.tick += 1n;
+    this.inputTick += 1n;
 
     const common = {
       pitch,
@@ -206,7 +218,7 @@ export class BedrockClient {
       play_mode: 'normal',
       interaction_model: 'crosshair',
       interact_rotation: { x: 0, z: 0 },
-      tick: this.tick,
+      tick: this.inputTick,
       delta,
       analogue_move_vector: { x: move.x, z: move.z },
       camera_orientation: { x: pitch, y: yaw, z: 0 },
@@ -249,34 +261,130 @@ export class BedrockClient {
   }
 
   /**
-   * Marche vers une cible à 20 pas par seconde. Le serveur fait foi : ses
-   * corrections (`move_player`) replacent le monde, et la boucle s'arrête net.
+   * Va vers une cible. Si la carte connaît le terrain, le chemin vient d'un A*
+   * (contournement, montée, chute) ; sinon, ligne droite comme avant.
+   * Le serveur fait foi : ses corrections (`move_player`) replacent le monde.
    */
   moveTo(target: Vec3, yaw?: number): boolean {
     if (!this.isJoined) return false;
-    this.walkTarget = { x: target.x, y: target.y, z: target.z };
+    const start = this.world.position;
+    if (this.world.chunkCount > 0 && distanceTo(start, target) > 1.5) {
+      const path = findPath(this.world, start, target, { maxNodes: 2500 });
+      if (path && path.length > 0) {
+        this.path = path;
+        this.walkTarget = path[0];
+      } else {
+        this.path = [];
+        this.walkTarget = { x: target.x, y: target.y, z: target.z };
+      }
+    } else {
+      this.path = [];
+      this.walkTarget = { x: target.x, y: target.y, z: target.z };
+    }
     if (typeof yaw === 'number') this.world.yaw = yaw;
-    if (!this.walkTimer) this.walkTimer = setInterval(() => this.stepWalk(), WALK_INTERVAL_MS);
+    this.ensureTicker();
     return true;
   }
 
   stopMoving(): void {
     this.walkTarget = null;
+    this.path = [];
+    this.stopTickerIfIdle();
+  }
+
+  /**
+   * Casse le bloc visé, comme un joueur : on regarde le bloc, on envoie
+   * `start_break`, on signale la casse à chaque tick (`block_action`), puis
+   * `stop_break`. Renvoie `false` si la carte dit qu'il n'y a rien à casser.
+   */
+  dig(target: Vec3): boolean {
+    if (!this.isJoined) return false;
+    const position = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+    if (this.world.solidAt(position.x, position.y, position.z) === false) return false;
+    const face = this.faceToward(position);
+    this.aimAt(position);
+    this.swing();
+    this.authInput([{ action: 'start_break', position, face }]);
+    this.breaking = { position, until: Date.now() + BREAK_MS };
+    this.ensureTicker();
+    return true;
+  }
+
+  /** Ce que la carte contient, pour l'écran et les journaux. */
+  get mapStats(): { chunks: number; blocks: number; errors: number } {
+    return { chunks: this.world.chunkCount, blocks: this.world.blocks.size, errors: this.world.chunkErrors };
+  }
+
+  /** Bloc le plus proche parmi `names` (carte), ou `null`. */
+  nearestBlock(names: readonly string[], radius = PATH_RADIUS): { position: Vec3; name: string } | null {
+    const found = this.world.nearestBlock(names, this.world.position, radius);
+    return found ? { position: found.position, name: found.name } : null;
+  }
+
+  /** Nom du bloc à une position, `null` si la carte ne le connaît pas. */
+  blockNameAt(position: Vec3): string | null {
+    return this.world.blockNameAt(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+  }
+
+  /** Face du bloc tournée vers le joueur (0 bas, 1 haut, 2 nord, 3 sud, 4 ouest, 5 est). */
+  private faceToward(position: Vec3): number {
+    const eye = this.world.position;
+    const dx = eye.x - (position.x + 0.5);
+    const dy = eye.y + 1.6 - (position.y + 0.5);
+    const dz = eye.z - (position.z + 0.5);
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    const az = Math.abs(dz);
+    if (ax >= ay && ax >= az) return dx > 0 ? 5 : 4;
+    if (az >= ay) return dz > 0 ? 3 : 2;
+    return dy > 0 ? 1 : 0;
+  }
+
+  private aimAt(position: Vec3): void {
+    const eye = this.world.position;
+    const dx = position.x + 0.5 - eye.x;
+    const dz = position.z + 0.5 - eye.z;
+    const dy = position.y + 0.5 - (eye.y + 1.6);
+    this.world.yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+    this.world.pitch = (Math.atan2(-dy, Math.hypot(dx, dz)) * 180) / Math.PI;
+  }
+
+  private ensureTicker(): void {
+    if (!this.walkTimer) this.walkTimer = setInterval(() => this.step(), WALK_INTERVAL_MS);
+  }
+
+  private stopTickerIfIdle(): void {
+    if (this.walkTarget || this.breaking) return;
     if (this.walkTimer) clearInterval(this.walkTimer);
     this.walkTimer = null;
   }
 
-  /** Casse un bloc : `start_break` puis `stop_break`, comme le ferait un joueur. */
-  dig(target: Vec3): boolean {
-    if (!this.isJoined) return false;
-    const position = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
-    this.swing();
-    this.authInput([{ action: 'start_break', position, face: 1 }]);
-    setTimeout(() => {
-      if (!this.isJoined) return;
-      this.authInput([{ action: 'stop_break', position, face: 1 }]);
-    }, BREAK_MS);
-    return true;
+  /** Un tick de 50 ms : avance sur le chemin, puis fait vivre la casse en cours. */
+  private step(): void {
+    if (!this.isJoined) {
+      this.walkTarget = null;
+      this.path = [];
+      this.breaking = null;
+      this.stopTickerIfIdle();
+      return;
+    }
+    if (this.walkTarget) this.stepWalk();
+    if (this.breaking) this.stepBreak();
+    this.stopTickerIfIdle();
+  }
+
+  private stepBreak(): void {
+    const breaking = this.breaking;
+    if (!breaking) return;
+    const name = this.blockNameAt(breaking.position);
+    const gone = name !== null && this.world.solidAt(breaking.position.x, breaking.position.y, breaking.position.z) === false;
+    if (gone || Date.now() >= breaking.until) {
+      this.authInput([{ action: 'stop_break', position: breaking.position, face: this.faceToward(breaking.position) }]);
+      this.breaking = null;
+      return;
+    }
+    // `block_action` dans les entrées = « je suis en train de casser ».
+    this.authInput([{ action: 'start_break', position: breaking.position, face: this.faceToward(breaking.position) }]);
   }
 
   /** Frappe une entité ; sans argument, la plus proche hostile. */
@@ -391,9 +499,15 @@ export class BedrockClient {
     }
     const from = this.world.position;
     const distance = distanceTo(from, target);
-    if (distance < 0.5) {
-      this.stopMoving();
-      this.sendInput(from, this.world.yaw, this.world.pitch);
+    if (distance < 0.7) {
+      if (this.path.length > 1) {
+        this.path.shift();
+        this.walkTarget = this.path[0];
+      } else {
+        this.walkTarget = null;
+        this.path = [];
+        this.sendInput(from, this.world.yaw, this.world.pitch);
+      }
       return;
     }
     const step = Math.min(WALK_STEP, distance);
@@ -520,6 +634,8 @@ export class BedrockClient {
     }
     if (status === 'player_spawn') {
       if (this.spawn) this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
+      // Sans rayon demandé, la plupart des serveurs n'envoient jamais le terrain.
+      this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
       return;
     }
     if (status.startsWith('failed')) {

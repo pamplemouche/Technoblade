@@ -164,4 +164,8 @@ export class BotAgent {
   order(action: "walk" | "dig" | "wait", seconds = 3): void {
     this.runner.order(action, seconds);
   }
+
+  hear(text: string): void {
+    this.runner.hear(text);
+  }
 }

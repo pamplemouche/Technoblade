@@ -10,6 +10,7 @@ import { AgentEvent, AgentRunner } from "../agent/runner";
 import { AgentAction, AgentLogEntry, AgentPort, Vec3 } from "../agent/types";
 import { Mind } from "../brain/mind";
 import { BedrockClient, BedrockEvent } from "./client";
+import { distanceTo as distance } from "./world";
 
 export interface BedrockAgentOptions {
   client: BedrockClient;
@@ -84,6 +85,35 @@ export class BedrockPort implements AgentPort {
     return this.client.world.nearestHostile(range)?.position ?? null;
   }
 
+  nearestBlock(names: readonly string[], radius = 48): { position: Vec3; name: string } | null {
+    return this.client.nearestBlock(names, radius);
+  }
+
+  blockNameAt(position: Vec3): string | null {
+    return this.client.blockNameAt(position);
+  }
+
+  /** Le coéquipier le plus proche : c'est lui qui parle dans le chat. */
+  nearestPlayer(): Vec3 | null {
+    const self = this.client.world.selfId;
+    let best: Vec3 | null = null;
+    let bestDistance = Infinity;
+    for (const entity of this.client.world.entities.values()) {
+      if (entity.kind !== "player") continue;
+      if (self !== null && entity.runtimeId === self) continue;
+      const gap = distance(this.client.playerPosition, entity.position);
+      if (gap < bestDistance) {
+        best = entity.position;
+        bestDistance = gap;
+      }
+    }
+    return best;
+  }
+
+  stopMoving(): void {
+    this.client.stopMoving();
+  }
+
   subscribe(handler: (event: AgentEvent) => void): () => void {
     return this.client.onEvent((event: BedrockEvent) => {
       if (event.type === "chat") handler({ type: "chat", text: event.text });
@@ -141,5 +171,9 @@ export class BedrockAgent {
 
   order(action: "walk" | "dig" | "wait", seconds = 3): void {
     this.runner.order(action, seconds);
+  }
+
+  hear(text: string): void {
+    this.runner.hear(text);
   }
 }

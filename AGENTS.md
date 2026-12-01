@@ -49,6 +49,15 @@ du client natif — le corriger dans `mobile/src/bedrock`.
     `{ lowS: false }` en vérification, sinon le login échoue une fois sur deux.
 - Les schémas (`assets/bedrock/*.json`) viennent de `minecraft-data` ; les mettre
   à jour plutôt que deviner un identifiant de paquet.
+- Chunk (`chunk.ts`) : la première section d'une colonne est **y = -64** dans
+  l'overworld (`lowestSectionY(0) === -4`), 0 au Nether et dans l'End. L'ordre des
+  indices dans une section est `(x << 8) | (z << 4) | y`, les indices sont tassés
+  en partant du bit 0 de chaque mot de 32 bits, et une palette dont le compte est
+  ≤ 0 contient des identifiants « runtime » et non des noms NBT.
+- Toujours demander `request_chunk_radius` après `player_spawn` : sans lui, la
+  plupart des serveurs n'envoient aucun `level_chunk`.
+- Sections uniformes compactées (`single`), sinon un rayon de 5 chunks coûte des
+  dizaines de mégaoctets sur un téléphone.
 
 ## Authentification (`mobile/src/auth`)
 

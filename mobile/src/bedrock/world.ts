@@ -1,13 +1,19 @@
 /**
  * Ce que le client sait du monde, mis à jour au fil des paquets.
  *
- * Bedrock ne donne pas la carte : les blocs arrivent bloc par bloc (`update_block`)
- * et le terrain complet par palettes de sous-chunks (`level_chunk`), qu'on ne
- * décode pas ici. L'agent s'appuie donc sur sa position et sur les entités
- * visibles, et creuse au jugé quand il ne sait pas ce qu'il y a sous ses pieds.
+ * Deux sources, dans cet ordre de priorité :
+ *
+ * 1. `update_block` — le serveur annonce un bloc précis, il fait foi ;
+ * 2. `level_chunk` — le terrain complet d'une colonne, décodé par `chunk.ts`.
+ *
+ * Les identifiants numériques se traduisent en noms grâce à `item_registry`
+ * (ou, pour les palettes NBT, directement dans le chunk). Sans nom, un bloc
+ * reste « inconnu » : l'agent préfère ne rien faire plutôt que creuser au hasard.
  */
 
 import { Vec3 } from "../agent/types";
+import { isSolid } from "./blocks";
+import { ChunkColumn, SECTION_VOLUME, blockIndex, decodeChunk, sectionBlock } from "./chunk";
 
 export interface WorldEntity {
   runtimeId: bigint;
@@ -60,11 +66,18 @@ export class BedrockWorld {
   /** Bedrock ne transmet pas la satiété : elle reste inconnue, donc pleine. */
   food = 20;
   selfId: bigint | null = null;
+  /** Blocs annoncés un par un par le serveur : ils priment sur les chunks. */
   readonly blocks = new Map<string, number>();
+  /** Colonnes de terrain décodées, par clé « chunkX,chunkZ ». */
+  readonly chunks = new Map<string, ChunkColumn>();
   readonly entities = new Map<string, WorldEntity>();
   readonly hotbar: (InventorySlot | null)[] = [null, null, null, null, null, null, null, null, null];
   selectedSlot = 0;
   private readonly itemNames = new Map<number, string>();
+  private readonly idsByName = new Map<string, number>();
+  /** Colonnes qu'on n'a pas su décoder (diagnostic, affiché dans l'app). */
+  chunkErrors = 0;
+  private nextSyntheticId = 0x40000000;
 
   apply(name: string, params: Record<string, any>): void {
     switch (name) {
@@ -89,7 +102,10 @@ export class BedrockWorld {
         this.health = 20;
         return;
       case "update_block":
-        this.blocks.set(blockKey(params.position), Number(params.block_runtime_id));
+        this.setBlock(params.position, Number(params.block_runtime_id));
+        return;
+      case "level_chunk":
+        this.applyChunk(params);
         return;
       case "add_player":
         this.entities.set(String(toBigInt(params.runtime_id)), {
@@ -139,8 +155,103 @@ export class BedrockWorld {
 
   /** Bloc connu à cette position, `null` si le serveur ne l'a jamais dit. */
   blockAt(position: Vec3): number | null {
-    const id = this.blocks.get(blockKey({ x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) }));
-    return id ?? null;
+    return this.blockIdAt(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z));
+  }
+
+  blockIdAt(x: number, y: number, z: number): number | null {
+    const announced = this.blocks.get(blockKey({ x, y, z }));
+    if (announced !== undefined) return announced;
+    const column = this.chunks.get(`${x >> 4},${z >> 4}`);
+    const section = column?.sections.get(y >> 4);
+    if (!section) return null;
+    return sectionBlock(section, blockIndex(x, y, z));
+  }
+
+  /** Nom du bloc (`minecraft:stone`), `null` si l'identifiant est inconnu. */
+  blockNameAt(x: number, y: number, z: number): string | null {
+    const id = this.blockIdAt(x, y, z);
+    return id === null ? null : this.nameOf(id);
+  }
+
+  /** `true`/`false` si le bloc est connu, `null` sinon. */
+  solidAt(x: number, y: number, z: number): boolean | null {
+    return isSolid(this.blockNameAt(x, y, z));
+  }
+
+  /** Nombre de colonnes de terrain reçues (affiché dans l'application). */
+  get chunkCount(): number {
+    return this.chunks.size;
+  }
+
+  /** Identifiant d'un nom de bloc : runtime s'il est connu, synthétique sinon. */
+  idOf(name: string): number {
+    const known = this.idsByName.get(name);
+    if (known !== undefined) return known;
+    const id = this.nextSyntheticId++;
+    this.idsByName.set(name, id);
+    this.itemNames.set(id, name);
+    return id;
+  }
+
+  nameOf(id: number): string | null {
+    return this.itemNames.get(id) ?? null;
+  }
+
+  /**
+   * Bloc le plus proche parmi `names` dans `radius`, en partant de `from`.
+   * Le balayage est linéaire (4096 blocs par section) : à réserver aux ordres,
+   * pas à chaque tick.
+   */
+  nearestBlock(
+    names: readonly string[],
+    from: Vec3 = this.position,
+    radius = 48
+  ): { position: Vec3; name: string; distance: number } | null {
+    const wanted = new Set<number>();
+    for (const name of names) wanted.add(this.idOf(name));
+    const centerX = Math.floor(from.x / 16);
+    const centerZ = Math.floor(from.z / 16);
+    const reach = Math.ceil(radius / 16);
+    let best: { position: Vec3; name: string; distance: number } | null = null;
+
+    const consider = (x: number, y: number, z: number): void => {
+      // `update_block` peut avoir remplacé ce bloc depuis le chunk.
+      const current = this.blockIdAt(x, y, z);
+      if (current === null || !wanted.has(current)) return;
+      const distance = distanceTo(from, { x: x + 0.5, y: y + 0.5, z: z + 0.5 });
+      if (distance > radius) return;
+      if (best !== null && distance >= best.distance) return;
+      best = { position: { x, y, z }, name: this.nameOf(current) ?? "", distance };
+    };
+
+    for (let chunkX = centerX - reach; chunkX <= centerX + reach; chunkX += 1) {
+      for (let chunkZ = centerZ - reach; chunkZ <= centerZ + reach; chunkZ += 1) {
+        const column = this.chunks.get(`${chunkX},${chunkZ}`);
+        if (!column) continue;
+        for (const section of column.sections.values()) {
+          if (section.blocks === null) {
+            if (!wanted.has(section.single ?? 0)) continue;
+            for (let index = 0; index < SECTION_VOLUME; index += 1) {
+              consider(
+                (chunkX << 4) | ((index >> 8) & 15),
+                (section.y << 4) | (index & 15),
+                (chunkZ << 4) | ((index >> 4) & 15)
+              );
+            }
+            continue;
+          }
+          for (let index = 0; index < section.blocks.length; index += 1) {
+            if (!wanted.has(section.blocks[index])) continue;
+            consider(
+              (chunkX << 4) | ((index >> 8) & 15),
+              (section.y << 4) | (index & 15),
+              (chunkZ << 4) | ((index >> 4) & 15)
+            );
+          }
+        }
+      }
+    }
+    return best;
   }
 
   /** Entité hostile la plus proche dans `range`, sinon `null`. */
@@ -186,7 +297,48 @@ export class BedrockWorld {
     for (const state of states) {
       if (state && typeof state.runtime_id === "number" && typeof state.name === "string") {
         this.itemNames.set(state.runtime_id, state.name);
+        if (!this.idsByName.has(state.name)) this.idsByName.set(state.name, state.runtime_id);
       }
+    }
+  }
+
+  private setBlock(position: Vec3, id: number): void {
+    const x = Math.floor(position.x);
+    const y = Math.floor(position.y);
+    const z = Math.floor(position.z);
+    this.blocks.set(blockKey({ x, y, z }), id);
+    const section = this.chunks.get(`${x >> 4},${z >> 4}`)?.sections.get(y >> 4);
+    if (!section) return;
+    if (section.single !== null) {
+      // Une section uniforme qui reçoit un bloc différent devient détaillée.
+      if (section.single === id) return;
+      const blocks = new Uint32Array(SECTION_VOLUME).fill(section.single);
+      blocks[blockIndex(x, y, z)] = id;
+      section.blocks = blocks;
+      section.single = null;
+      return;
+    }
+    section.blocks![blockIndex(x, y, z)] = id;
+  }
+
+  private applyChunk(params: Record<string, any>): void {
+    const x = Number(params.x);
+    const z = Number(params.z);
+    const payload = params.payload as Uint8Array | undefined;
+    if (!payload || typeof payload.length !== "number") return;
+    try {
+      const column = decodeChunk(payload, {
+        x,
+        z,
+        dimension: Number(params.dimension ?? 0),
+        subChunkCount: Number(params.sub_chunk_count ?? 0),
+        nameToId: (name) => this.idOf(name)
+      });
+      this.chunks.set(`${x},${z}`, column);
+    } catch {
+      // Chunk illisible : le reste du monde reste valable, le serveur renverra
+      // la colonne si le joueur s'en approche à nouveau.
+      this.chunkErrors += 1;
     }
   }
 

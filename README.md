@@ -117,7 +117,7 @@ agit sur le monde par paquets de jeu (`player_auth_input`), pas par triche.
 | 1 | monstre hostile à moins de 6 blocs | frappe |
 | 2 | vie < 5 | repli, le dit dans le chat |
 | 3 | nourriture (Java) / toutes les 2 min (Bedrock) | mange |
-| 4 | — | mine sous ses pieds, explore tous les 3 blocs, parle régulièrement |
+| 4 | — | exécute l'objectif en cours (`mine du fer`, `coupe du bois`…), sinon mine et explore |
 
 Le bouton **Reprendre la main** coupe l'agent sans fermer la session. Le journal
 de l'écran Realms montre ses dernières décisions.
@@ -127,8 +127,49 @@ de l'écran Realms montre ses dernières décisions.
   Bedrock modernes — entrées joueur à 20 Hz, `start_break`/`stop_break`,
   `inventory_transaction` (attaque, repas), `player_hotbar`, `respawn`.
 - Bedrock ne transmet **pas** la satiété : l'agent mange périodiquement au lieu
-  d'attendre d'avoir faim. Il ne connaît pas encore la carte (pas de décodage des
-  sous-chunks `level_chunk`), d'où le minage « au jugé » sous ses pieds.
+  d'attendre d'avoir faim.
+
+### Voir la carte
+
+Le client Bedrock décode le terrain (`src/bedrock/chunk.ts`) : chaque
+`level_chunk` est lu en sous-chunks de 16×16×16, palettes NBT ou « runtime »,
+indices tassés en mots de 32 bits. Les identifiants sont traduits en noms par
+`item_registry`, donc l'agent connaît `minecraft:iron_ore` et pas seulement
+« bloc 4021 ».
+
+```
+level_chunk ──► chunk.ts ──► BedrockWorld (blocs indexés, sections compactées)
+item_registry ─────┘              │
+                                  ├─ blockNameAt / solidAt   (voir)
+                                  ├─ nearestBlock            (chercher)
+                                  └─ findPath (A*)           (aller)
+```
+
+Ce que ça change en jeu :
+
+- **il vise vraiment** : `dig` choisit la face du bloc tournée vers lui, l'oriente
+  (yaw/pitch), envoie `start_break`, signale la casse à chaque tick, puis
+  `stop_break` — et constate la disparition par `update_block` ;
+- **il contourne** : le déplacement passe par un A* sur les blocs connus (montée
+  d'un bloc, chute de trois, détour plutôt que mur) au lieu d'une ligne droite ;
+- **il cherche ce qu'on lui demande** : minerai repéré par son nom dans 48 blocs
+  autour, puis approche, puis casse, jusqu'à en avoir assez.
+
+### Ordres en français
+
+Dans le chat du jeu, ou depuis le champ **Donner un ordre** de l'écran Realms :
+
+| Ordre | Effet |
+| --- | --- |
+| `coupe du bois`, `abats un arbre` | trois troncs, le plus proche d'abord |
+| `mine du fer`, `mine du diamant`, `cherche du charbon`… | quatre blocs du minerai demandé |
+| `va au nord sur 12 blocs` (nord/sud/est/ouest) | marche jusqu'au point, chemin compris |
+| `viens`, `suis-moi` | rejoint le joueur le plus proche |
+| `explore` | quatre bonds de 10 à 18 blocs |
+| `stop`, `arrête-toi` | coupe l'objectif en cours |
+
+Un ordre non reconnu n'est pas deviné : l'agent répond qu'il n'a pas compris
+plutôt que de partir au hasard.
 
 ## Limites, dites franchement
 
@@ -138,9 +179,19 @@ de l'écran Realms montre ses dernières décisions.
   où ça s'arrête.
 - **Pas de rendu 3D** : le client joue (session, spawn, chat, ordres) mais
   n'affiche pas le monde.
-- **Pas de pathfinding** : l'agent creuse sous ses pieds et avance en ligne
-  droite. Il ne contourne pas les obstacles, ne cherche pas de minerai précis et
-  ne rentre pas se soigner : c'est une autonomie de survie, pas un bot minier.
+- **Chemin imparfait** : l'A* ne grimpe qu'un bloc et ne pose rien — pas
+  d'échelle, pas de pilier, pas de saut de deux blocs, pas de nage. Un obstacle
+  de plus d'un bloc fait renoncer l'agent, qui le dit dans le journal.
+- **Casse approximative** : il envoie une casse de 320 ms, réémise à chaque tick.
+  Un bloc plus dur qu'une pierre à la pioche demandée peut résister ; l'agent
+  réessaie six fois puis abandonne.
+- **Mémoire** : seules les colonnes reçues depuis le spawn sont gardées (rayon 5
+  chunks), et les sections uniformes sont compactées. Pas de carte persistante
+  d'une session à l'autre.
+- **Pas de cache de sous-chunks** : le client ne demande pas le mode « cache »
+  du protocole, donc il s'attend à des `level_chunk` complets. Un serveur qui
+  n'enverrait que des deltas `subchunk` ne serait pas compris (les blocs
+  resteraient inconnus, et l'agent le dit au lieu de creuser au hasard).
 - **Pas de compte enfant** : un compte sans profil Xbox est refusé par Microsoft
   (`2148916233`), l'app l'explique.
 
@@ -148,8 +199,8 @@ de l'écran Realms montre ses dernières décisions.
 
 | Workflow | Contenu |
 | --- | --- |
-| `ci.yml` | types, tests, protocole contre un serveur de référence, bundle JS Android + iOS |
-| `android.yml` | types, tests, autonomie contre un serveur de référence, APK installable |
+| `ci.yml` | types, tests, protocole et carte contre un serveur de référence, bundle JS Android + iOS |
+| `android.yml` | types, tests, autonomie et lecture de chunk contre un serveur de référence, APK installable |
 | `ios.yml` | bundle et IPA non signé |
 
 Les jobs installent `bedrock-protocol` (version figée) comme **oracle** : il
