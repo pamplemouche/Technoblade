@@ -144,7 +144,9 @@ export function verifyJwtSignature(token: string): DecodedJwt {
   const decoded = decodeJwt(token);
   if (!decoded.header.x5u) throw new Error('jeton sans clé publique (x5u)');
   const publicKey = publicKeyFromDer(String(decoded.header.x5u));
-  const ok = p384.verify(decoded.signature, utf8.encode(decoded.signedPart), publicKey);
+  // `lowS` est vrai par défaut chez noble : or JWS signe sans normaliser S, et
+  // une signature « haute » (une chance sur deux) serait rejetée à tort.
+  const ok = p384.verify(decoded.signature, utf8.encode(decoded.signedPart), publicKey, { lowS: false });
   if (!ok) throw new Error('signature du jeton invalide');
   return decoded;
 }
