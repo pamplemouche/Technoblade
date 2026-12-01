@@ -93,8 +93,11 @@ l'onglet **Appareil** montre l'identifiant de l'instance et le maintien en vie.
 
 ### Compte Microsoft : ce qui est stocké
 
-Le flux est identique à celui du serveur Swift (`Auth.swift`) : jeton Microsoft
-(scope `service::user.auth.xboxlive.com::MBI_SSL`), puis Xbox Live, puis XSTS
+Le flux est identique à celui du serveur Swift (`Auth.swift`) : code d'appareil
+demandé à **Live Connect** (`login.live.com/oauth20_connect.srf` — le client
+`00000000402b5328` n'existe pas dans Entra ID, qui répondrait
+`AADSTS700016`), jeton Microsoft (scope
+`service::user.auth.xboxlive.com::MBI_SSL`), puis Xbox Live, puis XSTS
 avec l'audience `https://pocket.realms.minecraft.net/` — c'est cette audience qui
 ouvre l'API des Realms Bedrock. Le jeton XSTS et le jeton de rafraîchissement
 sont rangés par `expo-secure-store` (Keychain iOS, Keystore Android), jamais en

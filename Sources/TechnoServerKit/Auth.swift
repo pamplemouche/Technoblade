@@ -76,8 +76,10 @@ public final class MicrosoftAuth {
     /// Identifiant public du client Minecraft utilisé par les lanceurs et les
     /// outils communautaires ; il ne s'agit pas d'un secret.
     public static let minecraftClientID = "00000000402b5328"
-    public static let deviceCodeURL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
-    public static let tokenURL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+    /// Live Connect, pas Entra ID : Entra ID ne connaît pas ce client et
+    /// répond « AADSTS700016 : application introuvable ».
+    public static let deviceCodeURL = "https://login.live.com/oauth20_connect.srf"
+    public static let tokenURL = "https://login.live.com/oauth20_token.srf"
     public static let xboxUserAuthURL = "https://user.auth.xboxlive.com/user/authenticate"
     public static let xstsURL = "https://xsts.auth.xboxlive.com/xsts/authorize"
     public static let realmsBaseURL = "https://pocket.realms.minecraft.net"
@@ -125,7 +127,11 @@ public final class MicrosoftAuth {
     // MARK: - Étape 1 : code d'appareil
 
     public func startDeviceCode() throws -> DeviceCode {
-        let body = Self.form(["client_id": clientID, "scope": MicrosoftAuth.scope])
+        let body = Self.form([
+            "client_id": clientID,
+            "scope": MicrosoftAuth.scope,
+            "response_type": "device_code"
+        ])
         let (status, data) = try transport.post(
             MicrosoftAuth.deviceCodeURL,
             headers: ["content-type": "application/x-www-form-urlencoded"],

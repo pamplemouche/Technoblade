@@ -8,6 +8,11 @@
  *
  * Aucun secret n'est embarqué : `00000000402b5328` est le client public des
  * lanceurs Minecraft. Les jetons restent sur l'appareil (expo-secure-store).
+ *
+ * Ce client appartient à **Live Connect**, pas à Entra ID : la demande de code
+ * doit partir de `login.live.com/oauth20_connect.srf`. Sur le point d'entrée
+ * `login.microsoftonline.com/consumers`, Entra ID ne connaît pas cet
+ * identifiant et répond « AADSTS700016 : application introuvable ».
  */
 
 export interface AuthEndpoints {
@@ -21,8 +26,8 @@ export interface AuthEndpoints {
 export const MINECRAFT_CLIENT_ID = '00000000402b5328';
 
 export const DEFAULT_ENDPOINTS: AuthEndpoints = {
-  deviceCode: 'https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode',
-  token: 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token',
+  deviceCode: 'https://login.live.com/oauth20_connect.srf',
+  token: 'https://login.live.com/oauth20_token.srf',
   xboxUserAuth: 'https://user.auth.xboxlive.com/user/authenticate',
   xsts: 'https://xsts.auth.xboxlive.com/xsts/authorize',
   realmsBase: 'https://pocket.realms.minecraft.net',
@@ -94,10 +99,10 @@ export class MicrosoftAuth {
     const response = await this.fetchImpl(this.endpoints.deviceCode, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: form({ client_id: this.clientId, scope: BEDROCK_SCOPE }),
+      body: form({ client_id: this.clientId, scope: BEDROCK_SCOPE, response_type: 'device_code' }),
     });
     const text = await response.text();
-    if (!response.ok) throw new AuthError('server', `Microsoft ${response.status} : ${text.slice(0, 200)}`);
+    if (!response.ok) throw new AuthError('server', microsoftError(response.status, text));
 
     const body = parseJson(text);
     if (!body?.device_code || !body?.user_code || !body?.verification_uri) {
@@ -151,7 +156,7 @@ export class MicrosoftAuth {
       case 'authorization_declined':
         return { status: 'failed', message: 'Connexion refusée depuis le site Microsoft.' };
       default:
-        return { status: 'failed', message: text.slice(0, 200) || `Microsoft ${response.status}` };
+        return { status: 'failed', message: microsoftError(response.status, text) };
     }
   }
 
@@ -276,6 +281,16 @@ function parseJson(text: string): Record<string, any> | null {
   } catch {
     return null;
   }
+}
+
+/** Message lisible à partir du corps d'erreur de Microsoft, sans le bruit. */
+function microsoftError(status: number, text: string): string {
+  const body = parseJson(text);
+  const detail = String(body?.error_description ?? body?.error ?? '').split('\n')[0];
+  if (detail.includes('AADSTS700016')) {
+    return 'Microsoft ne reconnaît pas cette application (AADSTS700016) : la demande de code doit partir de Live Connect.';
+  }
+  return detail ? `Microsoft ${status} : ${detail.slice(0, 200)}` : `Microsoft ${status}`;
 }
 
 function form(fields: Record<string, string>): string {
