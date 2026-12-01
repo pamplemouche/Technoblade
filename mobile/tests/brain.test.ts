@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { getMind, knowledgeSize } from "../src/brain";
 import { BM25Index, tokenize } from "../src/brain/bm25";
+import { Mind } from "../src/brain/mind";
 import { detectIntent } from "../src/brain/dialogue";
 
 const QUESTIONS = [
@@ -39,6 +40,16 @@ describe("esprit embarqué", () => {
     expect(mind.reply("À quelle couche trouve-t-on le diamant ?").citations[0]).toBe("Diamant");
     const piston = mind.reply("Combien de blocs un piston pousse-t-il ?");
     expect(piston.text).toContain("douze");
+  });
+
+  it("répond au MLG et à la sortie de toile depuis les fiches PvP", () => {
+    const mlg = mind.reply("Comment faire un MLG au seau d'eau ?");
+    expect(mlg.source).toBe("knowledge");
+    expect(mlg.citations[0]).toContain("MLG");
+
+    const web = mind.reply("Comment sortir d'une toile d'araignée ?");
+    expect(web.source).toBe("knowledge");
+    expect(web.citations[0]).toContain("araignée");
   });
 
   it("préfère la fiche dont le titre est exactement la question", () => {
@@ -87,6 +98,23 @@ describe("intentions", () => {
   it("laisse les questions de jeu au wiki", () => {
     expect(detectIntent("Comment fabriquer une pioche en pierre ?")).toBeNull();
     expect(detectIntent("Où trouver du diamant ?")).toBeNull();
+  });
+});
+
+describe("choix de la fiche", () => {
+  it("ne laisse pas un titre court battre sa variante précise", () => {
+    const mind = new Mind(
+      new BM25Index([
+        { title: "Fer", text: "Le fer se trouve sous terre et sert aux outils." },
+        { title: "Fermes automatiques", text: "Une ferme à fer utilise des villageois et des lits." }
+      ]),
+      11,
+      0
+    );
+
+    const answer = mind.reply("comment faire une ferme à fer");
+
+    expect(answer.citations[0]).toBe("Fermes automatiques");
   });
 });
 

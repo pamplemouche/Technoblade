@@ -34,6 +34,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   `source === "knowledge"` ; une intention porte `source === "dialogue"`.
 - Le seuil `KNOWLEDGE_THRESHOLD` (2.2) et `sharesContent()` protègent tous les
   deux : sans le second, « parle plus français » sortait la fiche « Axolotl ».
+  Un seul mot partagé n'est accepté que s'il figure dans le titre de la fiche ;
+  sans cette règle, la page générale « Minecraft » répond à « politique
+  française » parce qu'elle contient « française ».
 - Toute nouvelle réplique est écrite **à la main, en français correct**, dans
   `dialogue.ts` ou `voice.ts`. Pas de génération de texte.
 - Garde-fous : pas d'insulte gratuite, pas de blague sur des personnes réelles ou
@@ -59,6 +62,45 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - Sections uniformes compactées (`single`), sinon un rayon de 5 chunks coûte des
   dizaines de mégaoctets sur un téléphone.
 
+## PvP et structures (`mobile/src/bedrock`)
+
+- `combat.ts` : le duel tourne dans le tick de 50 ms du client. Il vise, strafe,
+  saute pour le critique, choisit l'épée et frappe à `cps` (20 par défaut,
+  **24 maximum**). Il lève aussi le bouclier au coup reçu, tire à l'arc à
+  distance et boit une potion avant de manger. Le même contrôleur défend contre
+  les monstres à 20 CPS, sans perdre l'objectif de travail. Ne pas dépasser 24 :
+  les serveurs sérieux plafonnent les clics et l'IA ne doit pas contourner
+  l'anti-triche.
+- `client.ts` : réflexes avant le combat. Chute > 2,5 blocs et sol proche ⇒ MLG
+  au seau d'eau (`click_block` sur le sol, pas dans le vide) ; toile d'araignée
+  aux pieds ⇒ `start_break` + saut latéral. Sans seau ou sans bloc connu, ne pas
+  bloquer le combat : `updateFall` renvoie `false`.
+- `movement.ts` : le pas local ajoute sprint, saut d'un bloc, chute et refus des
+  liquides. La position reste une prédiction ; `move_player` du serveur gagne.
+- `structures.ts` : **estimation** des strongholds Bedrock (trois à partir de 453 blocs,
+  puis des candidats plus loin). Ne pas la présenter comme la coordonnée exacte du jeu.
+- `chunkbase.ts` : le lien exact est un fragment
+  (`#seed=…&platform=…&x=…&z=…&pois=St`), pas une query. `platform` suit les
+  identifiants Chunkbase (`bedrock_1_21_60`, `bedrock_26_60`…). La seed vient de
+  `start_game` ; sans elle, l'ordre `stronghold` doit avouer.
+- L'agent n'envoie que de vraies entrées (`player_auth_input`, `animate`,
+  `inventory_transaction`) : pas de commande serveur, pas de téléportation.
+
+## HUD (`mobile/src/screens/Dashboard.tsx`, `mobile/src/bedrock/live.ts`)
+
+- Le HUD est un **onglet séparé**, pas la page d'accueil. Il lit `bedrockLive`,
+  attaché par `BedrockScreen` au client RakNet ; il ne crée jamais de second
+  client et ne coupe pas la session au changement d'onglet.
+- `BedrockScreen` reste monté en permanence (`App.tsx`, style `hidden`) : sans
+  ça, changer d'onglet fermerait la session et le HUD n'aurait rien à afficher.
+- Données : `world.health` (`set_health` **et** `client_movement_prediction_sync`),
+  `world.food` (même paquet), `world.position`, `world.players()` triés par
+  distance. « en vue » = distance ≤ 64 blocs **et** aucun bloc solide connu sur la ligne des yeux.
+- Rafraîchissement : `setInterval(250 ms)` + `bedrockLive.subscribe()`. Le store
+  ne possède pas le client et ne doit pas le fermer.
+- Ne pas afficher la vie/la faim par défaut comme si une session existait :
+  `attached: false` doit rester visible dans le badge et le texte.
+
 ## Authentification (`mobile/src/auth`)
 
 - Client public `00000000402b5328` = **Live Connect**. Code d'appareil sur
@@ -78,6 +120,10 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - `tools/curated_wiki.jsonl` (relue à la main) gagne toujours sur
   `tools/fetched_wiki.jsonl` (wiki brut). `content/wiki.jsonl` est le **produit**
   des deux : ne pas l'éditer à la main.
+- Les tutoriels `Tutoriel:PvP` et `Tutoriel:Combat` du wiki français sont dans
+  `TOPICS` : ils apportent le vocabulaire du combat (strafe, critique, recul,
+  bouclier). Les fiches curatées complètent ce que le wiki n'a pas (CPS,
+  Chunkbase, réglages, anti-triche).
 - Piège vérifié : `fr.minecraft.wiki/api.php` avec `prop=extracts&explaintext=1`
   ne renvoie **qu'une page par requête** (`exlimit` plafonné à 1). Une requête
   par titre, 0,4 s d'attente, user-agent explicite.

@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { LocalSession, SessionSnapshot } from './src/device/session';
-import { AccountScreen } from './src/screens/Account';
+import { BedrockScreen } from './src/screens/Bedrock';
+import { DashboardScreen } from './src/screens/Dashboard';
 import { DeviceScreen } from './src/screens/Device';
 import { MindScreen } from './src/screens/Mind';
 import { PlayScreen } from './src/screens/Play';
 import { colors, spacing } from './src/theme';
 
-type Tab = 'play' | 'account' | 'mind' | 'device';
+type Tab = 'play' | 'bedrock' | 'dashboard' | 'mind' | 'device';
 
 const tabs: { key: Tab; label: string; icon: string }[] = [
   { key: 'play', label: 'Partie', icon: '⛏' },
-  { key: 'account', label: 'Realms', icon: '🌍' },
+  { key: 'bedrock', label: 'Bedrock', icon: '🧱' },
+  { key: 'dashboard', label: 'HUD', icon: '📊' },
   { key: 'mind', label: 'Esprit', icon: '🧠' },
   { key: 'device', label: 'Appareil', icon: '📱' }
 ];
@@ -65,8 +67,15 @@ export default function App() {
       </View>
 
       <View style={styles.body}>
+        {/* Bedrock reste monté : le client RakNet et le HUD partagent la même session. */}
+        <View
+          style={[styles.screen, tab !== 'bedrock' && styles.hidden]}
+          pointerEvents={tab === 'bedrock' ? 'auto' : 'none'}
+        >
+          <BedrockScreen onOpenDashboard={() => setTab('dashboard')} />
+        </View>
         {tab === 'play' ? <PlayScreen session={session} snapshot={snapshot} /> : null}
-        {tab === 'account' ? <AccountScreen /> : null}
+        {tab === 'dashboard' ? <DashboardScreen /> : null}
         {tab === 'mind' ? <MindScreen session={session} /> : null}
         {tab === 'device' ? <DeviceScreen session={session} snapshot={snapshot} /> : null}
       </View>
@@ -108,6 +117,8 @@ const styles = StyleSheet.create({
   subtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
   dot: { width: 10, height: 10, borderRadius: 5 },
   body: { flex: 1 },
+  screen: { flex: 1 },
+  hidden: { display: 'none' },
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: StyleSheet.hairlineWidth,

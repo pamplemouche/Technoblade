@@ -38,6 +38,24 @@ describe('comprendre un ordre', () => {
     expect(parseOrder('arrête-toi')).toEqual({ kind: 'stop' });
   });
 
+  it('comprend un duel PvP et sa cadence de clics', () => {
+    expect(parseOrder('duel')).toEqual({ kind: 'pvp', cps: 20 });
+    expect(parseOrder('pvp 20 cps')).toEqual({ kind: 'pvp', cps: 20 });
+    expect(parseOrder('combat à 30 cps')).toEqual({ kind: 'pvp', cps: 24 });
+    expect(parseOrder('attaque-le')).toEqual({ kind: 'pvp', cps: 20 });
+  });
+
+  it('comprend une recherche de stronghold', () => {
+    expect(parseOrder('cherche un stronghold')).toEqual({ kind: 'stronghold' });
+    expect(parseOrder('ouvre chunkbase')).toEqual({ kind: 'stronghold' });
+  });
+
+  it('comprend une demande de carte complète', () => {
+    expect(parseOrder('montre la carte du monde')).toEqual({ kind: 'map' });
+    expect(parseOrder('carte complète de la seed')).toEqual({ kind: 'map' });
+    expect(parseOrder('toutes les structures')).toEqual({ kind: 'map' });
+  });
+
   it('ne devine pas quand il ne comprend pas', () => {
     expect(parseOrder('tu connais la blague du poulet ?')).toBeNull();
     expect(parseOrder('')).toBeNull();

@@ -21,7 +21,8 @@ répliques sont dans le binaire de l'application.
 | Écran | Rôle |
 | --- | --- |
 | **Jouer** | session Minecraft, journal de l'agent, ordres (marcher, miner, attendre), chat |
-| **Realms** | compte Microsoft par code d'appareil, liste des Realms, bouton **Jouer**, serveur hors ligne ; l'agent prend la main dès le spawn |
+| **Bedrock** | compte Microsoft, deux sections séparées **Realm** et **Serveur**, bouton **Jouer** ou adresse directe ; l'agent prend la main dès le spawn |
+| **HUD** | dashboard temps réel de la session Bedrock : vie, faim, coordonnées, joueurs vus et distance, état PvP/MLG/toile |
 | **Esprit** | pose une question : réponse sourcée par le wiki, ou aveu honnête |
 | **Appareil** | maintien en vie en arrière-plan, état de la session |
 
@@ -42,7 +43,7 @@ répliques sont dans le binaire de l'application.
 cd mobile
 npm install
 npx expo start          # QR code pour Expo Go, ou simulateur
-npm test                # 65 tests
+npm test                # 192 tests actifs (4 ignorés)
 npx tsc --noEmit
 ```
 
@@ -91,7 +92,7 @@ Quatre étapes, toutes dans le téléphone :
    clé présentée à l'étape 3.
 
 Un serveur **hors ligne** (`online-mode=false`) ne demande rien de tout ça : le
-champ « serveur hors ligne » de l'écran Realms suffit.
+champ **Serveur Bedrock** de l'écran Bedrock suffit.
 
 ## La base de connaissances
 
@@ -116,18 +117,33 @@ agit sur le monde par paquets de jeu (`player_auth_input`), pas par triche.
 | --- | --- | --- |
 | 1 | monstre hostile à moins de 6 blocs | frappe |
 | 2 | vie < 5 | repli, le dit dans le chat |
-| 3 | nourriture (Java) / toutes les 2 min (Bedrock) | mange |
+| 3 | faim basse (Bedrock, lue en direct) / nourriture (Java) | mange |
 | 4 | — | exécute l'objectif en cours (`mine du fer`, `coupe du bois`…), sinon mine et explore |
 
 Le bouton **Reprendre la main** coupe l'agent sans fermer la session. Le journal
-de l'écran Realms montre ses dernières décisions.
+de l'écran Bedrock montre ses dernières décisions.
+
+### HUD en direct
+
+L'onglet **HUD** ne possède pas le client : `BedrockScreen` le publie dans
+`bedrockLive` et le HUD le relit toutes les 250 ms. Il affiche la vie et la faim
+réelles, les coordonnées, l'orientation, la seed, les joueurs connus (du plus
+proche au plus loin, avec leurs coordonnées et la distance), et un badge
+« joueur en vue » dès qu'un joueur est à moins de 64 blocs et sans mur connu sur la ligne des yeux. Les badges `PvP`,
+`bouclier`, `arc`, `chute`, `MLG eau` et `toile` viennent de l'état du contrôleur
+et des réflexes, pas d'une estimation de l'écran. Sans session, les jauges
+affichent `—` au lieu de valeurs inventées. Deux boutons **Strongholds** et
+**Carte complète** ouvrent le lien Chunkbase calculé depuis la seed, sans appel
+réseau de l'application.
 
 - **Java Edition** (`src/mc/agent.ts`) : déplacement, minage, frappe.
 - **Bedrock** (`src/bedrock/agent.ts`) : mêmes décisions, traduites en paquets
   Bedrock modernes — entrées joueur à 20 Hz, `start_break`/`stop_break`,
   `inventory_transaction` (attaque, repas), `player_hotbar`, `respawn`.
-- Bedrock ne transmet **pas** la satiété : l'agent mange périodiquement au lieu
-  d'attendre d'avoir faim.
+- Bedrock transmet la faim dans `client_movement_prediction_sync` ; le client la
+  range dans `world.food`, l'agent mange quand elle baisse et le HUD l'affiche.
+  Si un serveur ne l'envoie pas, la valeur reste à 20 et l'agent garde son
+  ancien garde-fou périodique.
 
 ### Voir la carte
 
@@ -157,7 +173,7 @@ Ce que ça change en jeu :
 
 ### Ordres en français
 
-Dans le chat du jeu, ou depuis le champ **Donner un ordre** de l'écran Realms :
+Dans le chat du jeu, ou depuis le champ **Donner un ordre** de l'écran Bedrock :
 
 | Ordre | Effet |
 | --- | --- |
@@ -166,10 +182,67 @@ Dans le chat du jeu, ou depuis le champ **Donner un ordre** de l'écran Realms :
 | `va au nord sur 12 blocs` (nord/sud/est/ouest) | marche jusqu'au point, chemin compris |
 | `viens`, `suis-moi` | rejoint le joueur le plus proche |
 | `explore` | quatre bonds de 10 à 18 blocs |
-| `stop`, `arrête-toi` | coupe l'objectif en cours |
+| `duel`, `pvp 20 cps`, `attaque-le` | duel contre le joueur le plus proche, cadence réglable (1–24 CPS) |
+| `stronghold`, `chunkbase` | direction approximative du stronghold et lien Chunkbase exact |
+| `carte du monde`, `carte complète` | carte complète de la seed (villages, forteresses, temples…) |
+| `stop`, `arrête-toi` | coupe l'objectif et le duel en cours |
 
 Un ordre non reconnu n'est pas deviné : l'agent répond qu'il n'a pas compris
 plutôt que de partir au hasard.
+
+### PvP Bedrock
+
+Bedrock n'a pas le délai d'attaque de Java 1.9 : une frappe par tick est permise.
+Le contrôleur (`bedrock/combat.ts`) tourne à 20 Hz et fait ce qu'un joueur fait :
+
+- il vise la cible (yaw/pitch) et garde le joueur le plus proche comme cible ;
+- il s'approche en sprintant, puis strafe à portée (trois blocs) ;
+- il saute pour un coup critique, et ne sprinte pas pendant la chute ;
+- il frappe à la cadence demandée, **20 CPS par défaut, 24 maximum** ;
+- il choisit la meilleure épée de la barre rapide ;
+- il lève le **bouclier** quand un coup vient de passer (barre rapide ou main
+  secondaire), puis le baisse pour reprendre l'épée ;
+- il prend l'**arc** ou l'arbalète quand la cible est à plus de quatre blocs,
+  vise au-dessus pour compenser la chute de la flèche et relâche au bon moment ;
+- il boit une **potion de soin** (ou lance une potion jetable à ses pieds) avant
+  de manger quand sa vie descend à quatre cœurs ;
+- il recule et mange une pomme dorée si aucune potion n'est disponible.
+
+L'agent envoie de vraies entrées (`player_auth_input`, `animate`,
+`inventory_transaction`, `item_release`), pas des commandes de triche. Un serveur
+qui plafonne les clics ou vérifie la portée reste maître : l'IA ne contourne pas
+l'anti-triche.
+
+Le même contrôleur sert à la survie : un monstre hostile à six blocs lance un
+combat à 20 CPS, et l'objectif de travail reprend dès qu'il n'y a plus de cible.
+
+Deux réflexes passent **avant** le combat, à chaque tick de 50 ms :
+
+- **MLG au seau d'eau** : dès qu'une chute dépasse 2,5 blocs et que le sol est à
+  moins de 5,5 blocs, le client pose un seau d'eau sur la face supérieure du bloc
+  de sol, puis reprend le combat après l'atterrissage ;
+- **toile d'araignée** : s'il est dans une toile, il sélectionne l'épée, envoie
+  `start_break` sur la toile et saute latéralement jusqu'à en sortir.
+
+Le HUD de l'onglet **HUD** lit ces états (`MLG`, `toile`, `chute`, `bouclier`,
+`arc`) et la vie/la faim sans jamais prendre la main sur le client.
+
+### Strongholds et Chunkbase
+
+`start_game` contient la seed du monde ; le client la garde (`world.seed`). Bedrock
+ne place pas ses strongholds comme Java : `bedrock/structures.ts` donne une
+**estimation** locale (trois strongholds garantis à partir de 453 blocs, puis des
+candidats plus loin), et `bedrock/chunkbase.ts` fabrique le lien exact :
+
+```
+https://www.chunkbase.com/apps/stronghold-finder#seed=…&platform=bedrock_1_21_60&x=…&z=…&pois=St
+```
+
+Le bouton **Strongholds Chunkbase** de l'écran Bedrock ouvre ce lien dans le
+navigateur ; **Carte complète** ouvre `seed-map`, qui montre aussi les villages,
+forteresses et temples. L'ordre `stronghold` annonce une direction approximative
+et le lien. Sans seed (serveur qui la cache), l'agent le dit au lieu d'inventer
+une coordonnée.
 
 ## Limites, dites franchement
 
@@ -181,7 +254,20 @@ plutôt que de partir au hasard.
   n'affiche pas le monde.
 - **Chemin imparfait** : l'A* ne grimpe qu'un bloc et ne pose rien — pas
   d'échelle, pas de pilier, pas de saut de deux blocs, pas de nage. Un obstacle
-  de plus d'un bloc fait renoncer l'agent, qui le dit dans le journal.
+  de plus d'un bloc fait renoncer l'agent, qui le dit dans le journal. Le pas
+  local ajoute sprint, saut, chute et refus des liquides, mais la position reste
+  une prédiction : le serveur corrige avec `move_player`.
+- **PvP dépend de l'équipement** : le bouclier, l'arc et les potions doivent être
+  dans la barre rapide (ou le bouclier en main secondaire). Sans flèche, le tir
+  est refusé par le serveur ; sans potion de soin, l'agent mange. Une hache
+  adverse peut désactiver le bouclier. Le CPS demandé peut être plafonné par le
+  serveur ; l'IA ne cherche pas à le contourner.
+- **MLG et toile dépendent de la carte** : le seau d'eau doit être dans la barre
+  rapide et le bloc de sol connu par les chunks reçus. Une toile non encore
+  décodée ne peut pas être cassée, même si l'agent la voit à l'écran.
+- **Stronghold estimé** : `structures.ts` donne une direction plausible, pas la
+  coordonnée du générateur. Chunkbase reste la référence ; sans seed accessible,
+  l'app ne peut rien calculer.
 - **Casse approximative** : il envoie une casse de 320 ms, réémise à chaque tick.
   Un bloc plus dur qu'une pierre à la pioche demandée peut résister ; l'agent
   réessaie six fois puis abandonne.

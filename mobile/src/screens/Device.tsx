@@ -64,7 +64,7 @@ export function DeviceScreen({ session, snapshot }: { session: LocalSession; sna
         <SectionTitle>Limites et fair-play</SectionTitle>
         <Body muted>
           Serveurs Java : le bot s’y connecte en mode hors-ligne, donc sur les vôtres
-          (`online-mode=false`). Realms Bedrock : connectez le compte Microsoft dans l’onglet Realms.
+          (`online-mode=false`). Realms Bedrock : connectez le compte Microsoft dans l’onglet Bedrock.
           Technoblade est une personne réelle ; ce projet est un hommage de fan, sans affiliation
           avec lui, sa famille, Mojang ou Microsoft.
         </Body>

@@ -5,6 +5,7 @@ import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../auth/mojang';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
 import { BedrockAgent, BedrockAgentOptions } from '../bedrock/agent';
 import { BedrockClient, BedrockStatus, SpawnState } from '../bedrock/client';
+import { bedrockLive } from '../bedrock/live';
 import { KeyPair, generateKeyPair } from '../bedrock/crypto';
 import { Profile } from '../bedrock/login';
 import { parseEndpoint } from '../bedrock/ping';
@@ -24,6 +25,8 @@ interface Session {
   autonomy: boolean;
   /** Ce que la carte connaît : colonnes reçues et blocs annoncés. */
   map: string;
+  /** Seed du monde reçue dans `start_game`, pour Chunkbase. */
+  seed: string;
   /** Dernières décisions de l'agent, la plus récente en tête. */
   journal: string[];
 }
@@ -38,7 +41,7 @@ interface Identity {
 const auth = new MicrosoftAuth();
 const realms = new RealmsClient();
 
-export function AccountScreen() {
+export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => void } = {}) {
   const [account, setAccount] = useState<Account | null>(null);
   const [code, setCode] = useState<DeviceCode | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +49,8 @@ export function AccountScreen() {
 
   const [realmList, setRealmList] = useState<Realm[] | null>(null);
   const [realmError, setRealmError] = useState<string | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
   const [loadingRealms, setLoadingRealms] = useState(false);
   const [joining, setJoining] = useState<string | null>(null);
 
@@ -153,6 +158,7 @@ export function AccountScreen() {
 
   const joinRealm = async (realm: Realm) => {
     setRealmError(null);
+    setSessionError(null);
     setJoining(realm.id);
     try {
       const fresh = await accountStore.fresh();
@@ -183,7 +189,7 @@ export function AccountScreen() {
   ) => {
     sessionClient.current?.close('session remplacée');
     sessionClient.current = null;
-    setRealmError(null);
+    setSessionError(null);
 
     const state: Session = {
       realm: label,
@@ -194,6 +200,7 @@ export function AccountScreen() {
       messages: [],
       autonomy: false,
       map: 'aucune zone reçue',
+      seed: '',
       journal: [],
     };
     const publish = () => {
@@ -202,6 +209,7 @@ export function AccountScreen() {
         state.map = `${stats.chunks} zone(s) · ${stats.blocks} bloc(s) annoncés`;
         if (stats.errors > 0) state.map += ` · ${stats.errors} illisible(s)`;
       }
+      state.seed = client?.seedText ?? '';
       setSession({ ...state, messages: [...state.messages], journal: [...state.journal] });
     };
 
@@ -223,6 +231,7 @@ export function AccountScreen() {
     };
 
     const client = new BedrockClient();
+    bedrockLive.attach(client);
     client.onStatus = (status: BedrockStatus, detail?: string) => {
       state.status = status;
       if (detail !== undefined) state.detail = detail;
@@ -279,11 +288,12 @@ export function AccountScreen() {
   };
 
   const openManualServer = async () => {
+    setServerError(null);
     const trimmed = serverDraft.trim();
     const [host, rawPort] = trimmed.split(':');
     const port = Number(rawPort ?? 19132);
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      setRealmError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
+      setServerError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
       return;
     }
     await openSession(host, port, `${host}:${port}`);
@@ -323,9 +333,23 @@ export function AccountScreen() {
   const leaveSession = () => {
     sessionAgent.current?.stop();
     sessionAgent.current = null;
+    const client = sessionClient.current;
     sessionClient.current?.close('départ volontaire');
     sessionClient.current = null;
+    bedrockLive.detach(client ?? undefined);
     setSession(null);
+    setSessionError(null);
+  };
+
+  const openChunkbase = async (fullMap = false) => {
+    setSessionError(null);
+    const client = sessionClient.current;
+    const url = fullMap ? client?.chunkbaseMapUrl() : client?.chunkbaseUrl();
+    if (!url) {
+      setSessionError("Seed inconnue : le serveur ne l'a pas encore envoyée (ou la cache).");
+      return;
+    }
+    await Linking.openURL(url).catch(() => setSessionError('Impossible d’ouvrir le navigateur.'));
   };
 
   return (
@@ -362,9 +386,13 @@ export function AccountScreen() {
 
       <Card>
         <View style={styles.row}>
-          <SectionTitle>Realms Bedrock</SectionTitle>
+          <SectionTitle>Realm Bedrock</SectionTitle>
           <Button title="Charger" variant="secondary" loading={loadingRealms} disabled={!account} onPress={loadRealms} />
         </View>
+        <Body muted>
+          Les Realms liés au compte Microsoft. La même identité signe la session Bedrock ;
+          aucun mot de passe ne transite par l'application.
+        </Body>
         {!account ? <Body muted>Connectez d’abord un compte Microsoft.</Body> : null}
         {realmList?.length === 0 ? <Body muted>Aucun Realm sur ce compte.</Body> : null}
         {realmList?.map((realm) => (
@@ -388,21 +416,35 @@ export function AccountScreen() {
           </View>
         ))}
         <ErrorText>{realmError}</ErrorText>
+      </Card>
 
+      <Card>
+        <View style={styles.row}>
+          <SectionTitle>Serveur Bedrock</SectionTitle>
+          <Badge label="direct" tone="neutral" />
+        </View>
+        <Body muted>
+          Connexion directe à une adresse hôte:port : LAN, serveur dédié ou monde hors ligne.
+          Aucun compte Microsoft n'est nécessaire.
+        </Body>
         <View style={styles.serverRow}>
-          <Field label="Serveur Bedrock hors ligne" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
+          <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
           <Button title="Se connecter" variant="secondary" onPress={openManualServer} />
         </View>
+        <ErrorText>{serverError}</ErrorText>
+      </Card>
 
+      <Card>
+        <View style={styles.row}>
+          <SectionTitle>Session Bedrock</SectionTitle>
+          <Badge
+            label={session ? session.status : 'aucune'}
+            tone={session?.status === 'playing' ? 'success' : session?.status === 'error' ? 'danger' : session ? 'accent' : 'neutral'}
+          />
+        </View>
         {session ? (
           <View style={styles.probeBox}>
-            <View style={styles.row}>
-              <Text style={styles.probeTitle}>Session · {session.realm}</Text>
-              <Badge
-                label={session.status}
-                tone={session.status === 'playing' ? 'success' : session.status === 'error' ? 'danger' : 'accent'}
-              />
-            </View>
+            <Text style={styles.probeTitle}>Session · {session.realm}</Text>
             <Text style={styles.probeLine}>
               {session.version ? `${session.version} · ` : ''}
               {session.spawn
@@ -411,11 +453,31 @@ export function AccountScreen() {
             </Text>
             {session.detail ? <Text style={styles.probeHint}>{session.detail}</Text> : null}
             <Text style={styles.probeHint}>Carte : {session.map}</Text>
+            <Text style={styles.probeHint}>
+              Seed : {session.seed ? session.seed.slice(0, 24) : 'pas encore reçue'}
+            </Text>
             <Button
               title={session.autonomy ? 'Reprendre la main' : 'Laisser jouer le Blade'}
               variant={session.autonomy ? 'secondary' : 'primary'}
               onPress={toggleAutonomy}
             />
+            {onOpenDashboard ? (
+              <Button title="Ouvrir le HUD en direct" variant="secondary" onPress={onOpenDashboard} />
+            ) : null}
+            <View style={styles.orderRow}>
+              <Pressable style={styles.orderChip} onPress={() => sendOrder('duel 20 cps')}>
+                <Text style={styles.orderChipText}>Duel PvP (20 CPS)</Text>
+              </Pressable>
+              <Pressable style={styles.orderChip} onPress={() => sendOrder('stronghold')}>
+                <Text style={styles.orderChipText}>Stronghold</Text>
+              </Pressable>
+              <Pressable style={styles.orderChip} onPress={() => openChunkbase(false)}>
+                <Text style={styles.orderChipText}>Strongholds Chunkbase</Text>
+              </Pressable>
+              <Pressable style={styles.orderChip} onPress={() => openChunkbase(true)}>
+                <Text style={styles.orderChipText}>Carte complète</Text>
+              </Pressable>
+            </View>
             {session.journal.length ? (
               <Text style={styles.probeHint}>{session.journal.slice(0, 5).join('\n')}</Text>
             ) : null}
@@ -446,7 +508,13 @@ export function AccountScreen() {
             </View>
             <Button title="Quitter la session" variant="danger" onPress={leaveSession} />
           </View>
-        ) : null}
+        ) : (
+          <Body muted>
+            Aucune session ouverte. Choisissez un Realm ou un serveur : la session, le HUD et l'agent
+            partageront la même connexion.
+          </Body>
+        )}
+        <ErrorText>{sessionError}</ErrorText>
       </Card>
     </ScrollView>
   );

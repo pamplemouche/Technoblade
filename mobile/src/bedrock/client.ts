@@ -24,7 +24,12 @@ import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from '
 import { RakNetClient } from './raknet';
 import { UdpSocket, createUdpSocket } from './udp';
 import { pingBedrockServer } from './ping';
-import { BedrockWorld, distanceTo } from './world';
+import { BedrockWorld, WorldEntity, distanceTo } from './world';
+import { bareName } from './blocks';
+import { CombatController, CombatStats, CombatTarget } from './combat';
+import { chunkbaseMapUrl as buildChunkbaseMapUrl, chunkbaseStrongholdUrl } from './chunkbase';
+import { localToWorld, planStep } from './movement';
+import { nearestStronghold } from './structures';
 import { findPath } from '../agent/path';
 import { Vec3 } from '../agent/types';
 
@@ -77,11 +82,16 @@ export interface BlockAction {
   face: number;
 }
 
-/** Vitesse de marche de l'agent, en blocs par tick (20 ticks/s). */
-const WALK_STEP = 0.22;
 const WALK_INTERVAL_MS = 50;
 /** Durée d'une casse avant `stop_break` : la survie casse plus lentement. */
 const BREAK_MS = 320;
+/** Temps de bande d'un arc / d'une arbalète avant de relâcher la flèche. */
+const BOW_DRAW_MS = 900;
+const CROSSBOW_DRAW_MS = 1_250;
+/** Une chute plus courte n'a pas besoin de MLG. */
+const MLG_MIN_FALL = 2.5;
+/** Distance maximale du sol sous les pieds où l'on tente le seau d'eau. */
+const MLG_MAX_GROUND = 5.5;
 /** Rayon de recherche d'un chemin sur la carte. */
 const PATH_RADIUS = 40;
 /**
@@ -105,6 +115,19 @@ export class BedrockClient {
   private path: Vec3[] = [];
   private breaking: { position: Vec3; until: number } | null = null;
   private lastSentPosition: Vec3 = { x: 0, y: 64, z: 0 };
+  private combat: CombatController | null = null;
+  private combatSide = 1;
+  private lastHopAt = 0;
+  private shieldRaised = false;
+  private bowDraw: { slot: number; until: number } | null = null;
+  private lastPacketY = 0;
+  private lastFallY = 0;
+  private fallStartY = 0;
+  private falling = false;
+  private mlgUntil = 0;
+  private nextCobwebAt = 0;
+  private cobwebUntil = 0;
+  private cobwebSide = 1;
 
   status: BedrockStatus = 'idle';
   protocolVersion = 0;
@@ -254,6 +277,310 @@ export class BedrockClient {
     return { health: this.world.health, food: this.world.food };
   }
 
+  /** Position du joueur (contrat `CombatHost`). */
+  get position(): Vec3 {
+    return this.world.position;
+  }
+
+  /** Vie courante (contrat `CombatHost`). */
+  get health(): number {
+    return this.world.health;
+  }
+
+  /** Seed du monde, ou `null` tant que `start_game` n'est pas arrivé. */
+  get seedText(): string | null {
+    return this.world.seedText;
+  }
+
+  /** Lien Chunkbase (strongholds) pour la seed et la position courantes. */
+  chunkbaseUrl(): string | null {
+    const seed = this.world.seedText;
+    if (!seed) return null;
+    return chunkbaseStrongholdUrl({
+      seed,
+      x: this.world.position.x,
+      z: this.world.position.z,
+      version: this.version,
+    });
+  }
+
+  /** Carte complète de la seed (villages, forteresses, temples…). */
+  chunkbaseMapUrl(): string | null {
+    const seed = this.world.seedText;
+    if (!seed) return null;
+    return buildChunkbaseMapUrl({
+      seed,
+      x: this.world.position.x,
+      z: this.world.position.z,
+      version: this.version,
+    });
+  }
+
+  /**
+   * Estimation locale du stronghold le plus proche + lien Chunkbase exact.
+   * `null` avant `start_game` : sans seed, on ne devine pas.
+   */
+  strongholdInfo(): { position: Vec3; distance: number; url: string | null } | null {
+    const seed = this.world.seedText;
+    if (!seed) return null;
+    const estimate = nearestStronghold(seed, this.world.position);
+    if (!estimate) return null;
+    return {
+      position: { x: estimate.x, y: 32, z: estimate.z },
+      distance: estimate.distance,
+      url: this.chunkbaseUrl(),
+    };
+  }
+
+  /** Démarre un combat contre le joueur le plus proche. */
+  startPvp(cps = 20): boolean {
+    return this.startCombat('player', cps);
+  }
+
+  /** Démarre un combat contre le joueur ou le monstre hostile le plus proche. */
+  startCombat(kind: 'player' | 'mob', cps = 20): boolean {
+    if (!this.isJoined) return false;
+    if (this.breaking) {
+      this.authInput([
+        { action: 'stop_break', position: this.breaking.position, face: this.faceToward(this.breaking.position) },
+      ]);
+      this.breaking = null;
+    }
+    this.stopMoving();
+    this.useShield(false);
+    this.combatSide = 1;
+    if (!this.combat) this.combat = new CombatController(this, { cps });
+    else this.combat.setCps(cps);
+    const started = this.combat.start(undefined, kind);
+    if (started) this.ensureTicker();
+    return started;
+  }
+
+  /** Arrête le duel et rend le contrôle au reste de l'agent. */
+  stopPvp(): void {
+    this.combat?.stop();
+    this.combat = null;
+    this.useShield(false);
+    this.stopTickerIfIdle();
+  }
+
+  get pvpActive(): boolean {
+    return this.combat?.active ?? false;
+  }
+
+  get combatStats(): CombatStats | null {
+    return this.combat?.stats ?? null;
+  }
+
+  get shieldActive(): boolean {
+    return this.shieldRaised;
+  }
+
+  get bowDrawing(): boolean {
+    return this.bowDraw !== null;
+  }
+
+  get mlgActive(): boolean {
+    return Date.now() < this.mlgUntil;
+  }
+
+  get fallingNow(): boolean {
+    return this.falling;
+  }
+
+  get cobwebTrapped(): boolean {
+    return this.world.cobwebAt(this.world.position) !== null;
+  }
+
+  /** Joueur le plus proche, traduit pour le contrôleur de combat. */
+  nearestPlayer(range: number): CombatTarget | null {
+    const entity = this.world.nearestPlayer(range);
+    return entity ? toCombatTarget(entity) : null;
+  }
+
+  /** Monstre hostile le plus proche, traduit pour le contrôleur de combat. */
+  nearestHostile(range: number): CombatTarget | null {
+    const entity = this.world.nearestHostile(range);
+    return entity ? toCombatTarget(entity) : null;
+  }
+
+  /** Entité par identifiant runtime, pour suivre une cible qui bouge. */
+  entity(id: bigint): CombatTarget | null {
+    const entity = this.world.entity(id);
+    return entity ? toCombatTarget(entity) : null;
+  }
+
+  /** Oriente la caméra vers un point (la visée du combat). */
+  lookAt(position: Vec3): void {
+    const eye = this.world.position;
+    const dx = position.x - eye.x;
+    const dz = position.z - eye.z;
+    const dy = position.y - (eye.y + 1.6);
+    this.world.yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+    this.world.pitch = (Math.atan2(-dy, Math.hypot(dx, dz)) * 180) / Math.PI;
+  }
+
+  /** Entrée locale (`z` avance, `x` strafe) avec ses drapeaux. */
+  move(local: { x: number; z: number }, flags: readonly string[]): void {
+    this.moveWithBlocks(local, flags, []);
+  }
+
+  private moveWithBlocks(
+    local: { x: number; z: number },
+    flags: readonly string[],
+    blocks: readonly BlockAction[]
+  ): void {
+    const length = Math.hypot(local.x, local.z);
+    const input = length > 1 ? { x: local.x / length, z: local.z / length } : local;
+    const { dx, dz } = localToWorld(input, this.world.yaw, flags.includes("sprinting"));
+    this.world.position = {
+      x: this.world.position.x + dx,
+      y: this.world.position.y,
+      z: this.world.position.z + dz,
+    };
+    this.sendInput(this.world.position, this.world.yaw, this.world.pitch, input, [...flags], [...blocks]);
+  }
+
+  /**
+   * Pas vers une cible qui bouge, avec le terrain : saute un bloc, refuse un
+   * mur, et glisse sur le côté quand le chemin direct est bouché.
+   */
+  approach(target: Vec3, sprint: boolean): void {
+    const from = this.world.position;
+    const step = planStep(from, target, this.world, {
+      sprint,
+      jump: true,
+      hop: true,
+      now: Date.now(),
+      lastHopAt: this.lastHopAt,
+    });
+    if (step.blocked) {
+      this.combatSide = -this.combatSide;
+      this.move({ x: this.combatSide, z: 0 }, []);
+      return;
+    }
+    this.lastHopAt = step.nextHopAt;
+    this.world.yaw = step.yaw;
+    this.world.position = step.position;
+    this.sendInput(step.position, step.yaw, this.world.pitch, step.move, step.flags);
+  }
+
+  /** Sélectionne un emplacement de la barre rapide. */
+  selectHotbarSlot(slot: number): boolean {
+    if (!this.isJoined || slot < 0 || slot >= this.world.hotbar.length) return false;
+    if (slot === this.world.selectedSlot) return true;
+    this.world.selectedSlot = slot;
+    this.send('player_hotbar', { selected_slot: slot, window_id: 'inventory', select_slot: true });
+    return true;
+  }
+
+  /** Sélectionne la meilleure arme de mêlée de la barre rapide. */
+  selectBestWeapon(): boolean {
+    if (!this.isJoined) return false;
+    const slot = this.world.bestWeaponSlot();
+    if (slot < 0) return false;
+    return this.selectHotbarSlot(slot);
+  }
+
+  /**
+   * Bouclier : on le garde en main, on envoie `start_using_item` et on ne
+   * frappe pas. Pour attaquer, `useShield(false)` ressort l'épée.
+   */
+  useShield(active: boolean): boolean {
+    if (!this.isJoined) return false;
+    if (!active) {
+      if (!this.shieldRaised) return false;
+      this.shieldRaised = false;
+      this.selectBestWeapon();
+      this.sendInput(this.world.position, this.world.yaw, this.world.pitch, { x: 0, z: 0 });
+      return true;
+    }
+    let slot = this.world.bestShieldSlot();
+    if (slot < 0 && bareName(this.world.offhand?.name) === 'shield') slot = 40;
+    if (slot < 0) return false;
+    if (slot !== 40) this.selectHotbarSlot(slot);
+    if (!this.shieldRaised) {
+      this.useItemSlot(slot);
+      this.shieldRaised = true;
+    }
+    this.sendInput(this.world.position, this.world.yaw, this.world.pitch, { x: 0, z: 0 }, ['start_using_item']);
+    return true;
+  }
+
+  hasBow(): boolean {
+    return this.world.bestBowSlot() >= 0;
+  }
+
+  /** Bande l'arc vers une cible ; la flèche part au tick de libération. */
+  shoot(target: Vec3): boolean {
+    if (!this.isJoined || this.bowDraw) return false;
+    const slot = this.world.bestBowSlot();
+    if (slot < 0) return false;
+    const name = bareName(this.world.hotbar[slot]?.name);
+    this.selectHotbarSlot(slot);
+    this.aimBallistic(target);
+    this.useItemSlot(slot);
+    this.bowDraw = {
+      slot,
+      until: Date.now() + (name === 'crossbow' ? CROSSBOW_DRAW_MS : BOW_DRAW_MS),
+    };
+    this.ensureTicker();
+    return true;
+  }
+
+  /** Boit une potion de soin, ou lance une potion jetable à ses pieds. */
+  drinkPotion(): boolean {
+    if (!this.isJoined) return false;
+    const slot = this.world.bestPotionSlot();
+    if (slot < 0) return false;
+    const name = bareName(this.world.hotbar[slot]?.name);
+    this.selectHotbarSlot(slot);
+    if (name === 'splash_potion' || name === 'lingering_potion') {
+      const pitch = this.world.pitch;
+      this.world.pitch = 80;
+      this.sendInput(this.world.position, this.world.yaw, this.world.pitch, { x: 0, z: 0 });
+      this.useItemSlot(slot);
+      this.world.pitch = pitch;
+      this.sendInput(this.world.position, this.world.yaw, this.world.pitch, { x: 0, z: 0 });
+      return true;
+    }
+    return this.useItemSlot(slot);
+  }
+
+  /** Relâche l'arc bandé et envoie la flèche au serveur. */
+  private releaseBow(): boolean {
+    const draw = this.bowDraw;
+    if (!draw) return false;
+    this.bowDraw = null;
+    const item = this.world.hotbar[draw.slot];
+    this.send('inventory_transaction', {
+      transaction: {
+        legacy: { legacy_request_id: 0 },
+        transaction_type: 'item_release',
+        actions: [],
+        transaction_data: {
+          action_type: 'release',
+          hotbar_slot: draw.slot,
+          held_item: this.itemStack(item?.networkId ?? 0, item?.count ?? 1),
+          head_pos: { x: this.world.position.x, y: this.world.position.y + 1.6, z: this.world.position.z },
+        },
+      },
+    });
+    return true;
+  }
+
+  /** Visée balistique grossière : on monte le regard avec la distance. */
+  private aimBallistic(target: Vec3): void {
+    const eye = this.world.position;
+    const dx = target.x - eye.x;
+    const dz = target.z - eye.z;
+    const dy = target.y + 1.2 - (eye.y + 1.6);
+    const distance = Math.hypot(dx, dz);
+    const drop = Math.min(4, distance * 0.06);
+    this.world.yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+    this.world.pitch = (Math.atan2(-(dy + drop), Math.max(1, distance)) * 180) / Math.PI;
+  }
+
   /** Abonnement aux événements du monde (retourne la fonction de retrait). */
   onEvent(listener: (event: BedrockEvent) => void): () => void {
     this.listeners.add(listener);
@@ -354,23 +681,120 @@ export class BedrockClient {
   }
 
   private stopTickerIfIdle(): void {
-    if (this.walkTarget || this.breaking) return;
+    if (this.walkTarget || this.breaking || this.combat?.active || this.falling || this.bowDraw) return;
+    if (Date.now() < this.cobwebUntil || Date.now() < this.mlgUntil) return;
     if (this.walkTimer) clearInterval(this.walkTimer);
     this.walkTimer = null;
   }
 
-  /** Un tick de 50 ms : avance sur le chemin, puis fait vivre la casse en cours. */
+  /**
+   * Un tick de 50 ms : les réflexes (cobweb, MLG) passent avant le combat,
+   * puis le combat PvP, puis la marche et la casse.
+   */
   private step(): void {
     if (!this.isJoined) {
       this.walkTarget = null;
       this.path = [];
       this.breaking = null;
+      this.combat?.stop();
+      this.shieldRaised = false;
+      this.bowDraw = null;
+      this.falling = false;
+      this.mlgUntil = 0;
+      this.cobwebUntil = 0;
       this.stopTickerIfIdle();
       return;
     }
-    if (this.walkTarget) this.stepWalk();
-    if (this.breaking) this.stepBreak();
+
+    const now = Date.now();
+    if (this.bowDraw && now >= this.bowDraw.until) this.releaseBow();
+
+    if (this.world.cobwebAt(this.world.position) || now < this.cobwebUntil) {
+      this.escapeCobweb(now);
+      this.stopTickerIfIdle();
+      return;
+    }
+    if (this.updateFall(now)) {
+      this.stopTickerIfIdle();
+      return;
+    }
+
+    if (this.combat?.active) {
+      this.combat.tick();
+    } else {
+      if (this.walkTarget) this.stepWalk();
+      if (this.breaking) this.stepBreak();
+    }
     this.stopTickerIfIdle();
+  }
+
+  /** Solide le plus proche sous les pieds, pour poser l'eau du MLG. */
+  private groundBelow(maxDrop = 6): { position: Vec3; distance: number } | null {
+    const x = Math.floor(this.world.position.x);
+    const z = Math.floor(this.world.position.z);
+    for (let drop = 1; drop <= maxDrop; drop += 1) {
+      const y = Math.floor(this.world.position.y) - drop;
+      const solid = this.world.solidAt(x, y, z);
+      if (solid === true) return { position: { x, y, z }, distance: drop };
+      if (solid === null || this.world.liquidAt(x, y, z)) return null;
+    }
+    return null;
+  }
+
+  /**
+   * MLG au seau d'eau : dès qu'une chute dépasse 2,5 blocs et que le sol est
+   * proche, on pose l'eau sous soi. `true` signifie « réflexe en cours » et
+   * suspend le combat pour ne pas cliquer en plein vide.
+   */
+  private updateFall(now: number): boolean {
+    const y = this.world.position.y;
+    const descending = y < this.lastFallY - 0.05;
+    if (!descending) {
+      this.lastFallY = y;
+      this.fallStartY = y;
+      this.falling = false;
+      return false;
+    }
+
+    const fall = this.fallStartY - y;
+    this.lastFallY = y;
+    if (fall < MLG_MIN_FALL) return false;
+    this.falling = true;
+    if (this.world.bestWaterBucketSlot() < 0) return false;
+    if (now < this.mlgUntil) return true;
+
+    const ground = this.groundBelow();
+    if (!ground || ground.distance > MLG_MAX_GROUND) return false;
+    if (this.placeWater(ground)) this.mlgUntil = now + 1_200;
+    return true;
+  }
+
+  /** Pose le seau d'eau sur le dessus du bloc de sol visé. */
+  private placeWater(ground: { position: Vec3; distance: number }): boolean {
+    const slot = this.world.bestWaterBucketSlot();
+    if (slot < 0) return false;
+    this.selectHotbarSlot(slot);
+    this.aimAt(ground.position);
+    return this.useItemSlot(slot, 'click_block', ground.position);
+  }
+
+  /**
+   * Sortie de toile d'araignée : on frappe la toile à chaque tick et on saute
+   * latéralement. Sans cela, le personnage reste collé et se fait tuer sur
+   * place par un joueur qui profite du ralentissement.
+   */
+  private escapeCobweb(now: number): void {
+    const spot = this.world.cobwebAt(this.world.position);
+    if (spot) this.cobwebUntil = now + 800;
+    if (spot && now >= this.nextCobwebAt) {
+      this.nextCobwebAt = now + 120;
+      this.cobwebSide = -this.cobwebSide;
+      this.selectBestWeapon();
+    }
+    const blocks: BlockAction[] = spot
+      ? [{ action: 'start_break', position: spot.position, face: 1 }]
+      : [];
+    this.moveWithBlocks({ x: this.cobwebSide, z: -1 }, ['jumping'], blocks);
   }
 
   private stepBreak(): void {
@@ -412,40 +836,46 @@ export class BedrockClient {
     return true;
   }
 
-  /** Mange : sélectionne un aliment de la barre rapide, puis l'utilise en l'air. */
-  eat(): boolean {
+  /** Utilise l'objet de la barre rapide en l'air (nourriture, potion, arc…). */
+  private useItemSlot(slot: number, action: 'click_air' | 'click_block' = 'click_air', block?: Vec3): boolean {
     if (!this.isJoined) return false;
-    const slot = this.world.foodSlot();
-    if (slot < 0) return false;
-    if (slot !== this.world.selectedSlot) {
-      this.world.selectedSlot = slot;
-      this.send('player_hotbar', { selected_slot: slot, window_id: 'inventory', select_slot: true });
-    }
-    const item = this.world.hotbar[slot];
+    const item = slot === 40 ? this.world.offhand : this.world.hotbar[slot];
     this.send('inventory_transaction', {
       transaction: {
         legacy: { legacy_request_id: 0 },
         transaction_type: 'item_use',
         actions: [],
         transaction_data: {
-          action_type: 'click_air',
+          action_type: action,
           trigger_type: 'player_input',
-          block_position: { x: 0, y: 0, z: 0 },
+          block_position: block ?? { x: 0, y: 0, z: 0 },
           // `u8` en 1.26, `zigzag32` en 1.21 : 0 passe dans les deux, et le
           // serveur ignore la face d'un clic dans le vide.
-          face: 0,
+          face: block ? 1 : 0,
           hotbar_slot: slot,
-          hand: 'main_hand',
+          hand: slot === 40 ? 'off_hand' : 'main_hand',
           held_item: this.itemStack(item?.networkId ?? 0, item?.count ?? 1),
           player_pos: this.world.position,
-          click_pos: { x: 0, y: 0, z: 0 },
-          block_runtime_id: 0,
+          click_pos: block ? { x: 0.5, y: 1, z: 0.5 } : { x: 0, y: 0, z: 0 },
+          block_runtime_id: block
+            ? this.world.blockIdAt(Math.floor(block.x), Math.floor(block.y), Math.floor(block.z)) ?? 0
+            : 0,
           client_prediction: 'success',
           client_cooldown_state: 'off',
         },
       },
     });
     return true;
+  }
+
+  /** Mange : sélectionne un aliment de la barre rapide, puis l'utilise en l'air. */
+  eat(): boolean {
+    if (!this.isJoined) return false;
+    const preferred = this.world.bestFoodSlot();
+    const slot = preferred >= 0 ? preferred : this.world.foodSlot();
+    if (slot < 0) return false;
+    this.selectHotbarSlot(slot);
+    return this.useItemSlot(slot);
   }
 
   /** Renvoie la position d'apparition après une mort. */
@@ -510,17 +940,48 @@ export class BedrockClient {
       }
       return;
     }
-    const step = Math.min(WALK_STEP, distance);
-    const dx = ((target.x - from.x) / distance) * step;
-    const dz = ((target.z - from.z) / distance) * step;
-    const next = { x: from.x + dx, y: from.y, z: from.z + dz };
-    this.world.yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
-    this.world.position = next;
-    this.sendInput(next, this.world.yaw, this.world.pitch, { x: dx / step, z: dz / step }, ['sprinting']);
+
+    const step = planStep(from, target, this.world, {
+      sprint: true,
+      jump: true,
+      hop: true,
+      now: Date.now(),
+      lastHopAt: this.lastHopAt,
+    });
+    this.world.yaw = step.yaw;
+    if (step.arrived) {
+      // Le waypoint est atteint à 0,7 bloc près en 3D : on passe au suivant
+      // même si `distanceTo` garde un reste vertical (saut, marche d'escalier).
+      if (this.path.length > 1) {
+        this.path.shift();
+        this.walkTarget = this.path[0];
+      } else {
+        this.walkTarget = null;
+        this.path = [];
+      }
+      this.sendInput(step.position, step.yaw, this.world.pitch);
+      return;
+    }
+    if (step.blocked) {
+      this.walkTarget = null;
+      this.path = [];
+      this.sendInput(from, this.world.yaw, this.world.pitch);
+      return;
+    }
+    this.lastHopAt = step.nextHopAt;
+    this.world.position = step.position;
+    this.sendInput(step.position, this.world.yaw, this.world.pitch, step.move, step.flags);
   }
 
   close(reason = 'fermeture locale'): void {
     if (this.status === 'closed') return;
+    this.combat?.stop();
+    this.combat = null;
+    this.shieldRaised = false;
+    this.bowDraw = null;
+    this.falling = false;
+    this.mlgUntil = 0;
+    this.cobwebUntil = 0;
     this.stopMoving();
     this.listeners.clear();
     this.setStatus('closed');
@@ -559,6 +1020,12 @@ export class BedrockClient {
   protected dispatchPacket(decoded: Packet): void {
     this.onPacket(decoded.name, decoded.params);
     this.world.apply(decoded.name, decoded.params);
+    // Un serveur peut signaler une chute ou une toile alors que l'agent est
+    // immobile (poussé, spawn dans un piège) : relancer le tick de réflexes.
+    const packetY = this.world.position.y;
+    const descended = this.lastPacketY > 0 && packetY < this.lastPacketY - 0.05;
+    this.lastPacketY = packetY;
+    if (this.isJoined && (descended || this.world.cobwebAt(this.world.position))) this.ensureTicker();
 
     switch (decoded.name) {
       case 'network_settings': {
@@ -678,4 +1145,13 @@ export class BedrockClient {
       }
     }
   }
+}
+
+function toCombatTarget(entity: WorldEntity): CombatTarget {
+  return {
+    id: entity.runtimeId,
+    kind: entity.kind,
+    name: entity.name,
+    position: entity.position,
+  };
 }

@@ -5,14 +5,21 @@ d'habitude, vivent sur un serveur : le **client Bedrock** (RakNet, chiffrement,
 login), la **connexion Realms** (Microsoft, Xbox, Mojang) et le **cerveau**
 (wiki + répliques). Aucun ordinateur à lancer à côté.
 
-## Les quatre onglets
+## Les cinq onglets
 
 | Onglet | Contenu |
 | --- | --- |
 | **Jouer** | session, journal de l'agent, ordres (marcher, miner, attendre), chat |
-| **Realms** | compte Microsoft, liste des Realms, bouton **Jouer**, serveur hors ligne |
+| **Bedrock** | compte Microsoft, sections **Realm** et **Serveur** séparées |
+| **HUD** | dashboard temps réel : vie, faim, coordonnées, joueurs vus, état PvP/MLG/toile |
 | **Esprit** | question libre, réponse sourcée ou aveu honnête |
 | **Appareil** | état du maintien en vie en arrière-plan |
+
+L'onglet **HUD** n'est pas la page principale : il lit la même session Bedrock
+que l'onglet Bedrock, qui reste monté pendant qu'on le consulte. Aucun second
+client n'est créé, et la session n'est pas coupée au changement d'onglet. Les
+boutons **Strongholds** et **Carte complète** ouvrent le deep link Chunkbase de
+la seed dans le navigateur.
 
 ## Rejoindre une partie
 
@@ -27,12 +34,12 @@ login), la **connexion Realms** (Microsoft, Xbox, Mojang) et le **cerveau**
 Détail des jetons : `src/auth/microsoft.ts` (code d'appareil, Xbox Live, XSTS
 deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
 (chaîne signée). La clé publique présentée à Mojang est celle qui signe le jeton
-de données du login : `src/screens/Account.tsx` génère la paire **avant** l'appel
+de données du login : `src/screens/Bedrock.tsx` génère la paire **avant** l'appel
 et la transmet au client.
 
 ### Un serveur hors ligne
 
-Champ « serveur hors ligne » de l'onglet Realms : `hôte:port`. Le serveur doit
+Section **Serveur** de l'onglet Bedrock : `hôte:port`. Le serveur doit
 être en `online-mode=false` ; le client signe alors lui-même son identité.
 
 ## Le cerveau
@@ -45,8 +52,28 @@ Champ « serveur hors ligne » de l'onglet Realms : `hôte:port`. Le serveur doi
    fiche et que le score dépasse le seuil, la réponse cite sa source ;
 3. **aveu** : sinon, l'app dit qu'elle n'a pas compris et propose de reformuler.
 
-Il n'y a pas de modèle de langage embarqué : le wiki (1 055 fiches) et les
-répliques suffisent, et ils ne produisent jamais de charabia.
+Il n'y a pas de modèle de langage embarqué : le wiki (1 598 fiches, dont les
+tutoriels PvP et Combat du wiki français) et les répliques suffisent, et ils ne
+produisent jamais de charabia.
+
+## PvP Bedrock et strongholds
+
+- `src/bedrock/combat.ts` : contrôleur de combat à 20 Hz. Il vise le joueur le
+  plus proche, s'approche en sprintant, strafe à trois blocs, saute pour un coup
+  critique et frappe à la cadence demandée (20 CPS par défaut, 24 maximum). Il
+  lève le bouclier au coup reçu, tire à l'arc à distance et boit une potion avant
+  de manger. Le même contrôleur défend contre les monstres à 20 CPS, puis rend le
+  travail.
+- `src/bedrock/client.ts` : réflexes de survie. Il détecte une chute et pose un
+  seau d'eau (MLG) sous lui, et casse la toile d'araignée en sautant latéralement.
+- `src/bedrock/live.ts` : télémétrie partagée (vie, faim, coordonnées, joueurs).
+  Le HUD la lit sans posséder le client RakNet.
+- `src/bedrock/movement.ts` : pas de déplacement avec sprint, saut d'un bloc,
+  chute contrôlée et refus des liquides.
+- `src/bedrock/structures.ts` : estimation locale des strongholds Bedrock.
+- `src/bedrock/chunkbase.ts` : lien Chunkbase exact
+  (`#seed=…&platform=…&x=…&z=…&pois=St`). La seed vient de `start_game`.
+- Ordres : `duel`, `pvp 20 cps`, `attaque-le`, `stronghold`, `chunkbase`, `carte du monde`.
 
 ## Compiler
 
@@ -71,7 +98,8 @@ npm test
 Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tests
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
-en dehors des réponses des services Microsoft et Mojang.
+en dehors des réponses des services Microsoft et Mojang. La suite compte
+192 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -93,15 +121,16 @@ src/
 ├── App.tsx
 ├── auth/          microsoft.ts, mojang.ts, realms.ts, tokenStore*.ts
 ├── bedrock/       raknet.ts, codec.ts, crypto.ts, ctr.ts, nbt.ts, login.ts,
-│                  client.ts, frame.ts, ping.ts, udp*.ts, uuid.ts
+│                  client.ts, frame.ts, ping.ts, udp*.ts, uuid.ts,
+│                  combat.ts, movement.ts, structures.ts, chunkbase.ts, live.ts
 ├── brain/         dialogue.ts, mind.ts, bm25.ts, voice.ts, random.ts, index.ts
 ├── components/    ui.tsx
 ├── device/        session.ts, account.ts, background*.ts, journal.ts
 ├── mc/            agent Java Edition (TCP), protocole, NBT
-├── screens/       Play, Account, Mind, Device
+├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             65 tests
+tests/             192 tests actifs
 ```
 
 ## Limites
