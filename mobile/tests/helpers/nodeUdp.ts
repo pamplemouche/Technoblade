@@ -13,15 +13,20 @@ import { RAKNET_MAGIC } from '../../src/bedrock/ping';
 export class NodeUdpSocket implements UdpSocket {
   private readonly socket: Socket = createSocket('udp4');
   private port = 0;
+  private messageHandler: ((message: UdpMessage) => void) | null = null;
+
+  constructor() {
+    this.socket.on('message', (data, info) => {
+      this.messageHandler?.({ bytes: new Uint8Array(data), host: info.address, port: info.port });
+    });
+  }
 
   get localPort(): number {
     return this.port;
   }
 
   onMessage(handler: (message: UdpMessage) => void): void {
-    this.socket.on('message', (data, info) => {
-      handler({ bytes: new Uint8Array(data), host: info.address, port: info.port });
-    });
+    this.messageHandler = handler;
   }
 
   onError(handler: (error: Error) => void): void {

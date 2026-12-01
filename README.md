@@ -215,8 +215,11 @@ le vôtre (login hors-ligne, donc `online-mode=false`). Quatre onglets :
 - **découverte RakNet en UDP depuis l'appareil** : le bouton *Tester* envoie un
   `Unconnected Ping` au Realm et affiche son annonce (version, protocole, joueurs).
 
-La couche de jeu Bedrock (RakNet fiable, login JWT/X25519/AES-GCM, paquets de
-jeu) n'est pas encore écrite : elle demande un vrai serveur pour être validée.
+- **connexion RakNet** (MTU, `Connection Request`, accusés ACK/NACK, renvois,
+  remise dans l'ordre, fragments) : faite et testée contre un faux serveur RakNet.
+
+La couche de jeu Bedrock (login JWT/X25519/AES-GCM, paquets de jeu) n'est pas
+encore écrite : elle demande un vrai serveur pour être validée.
 
 ### Realms Bedrock : le pont pour jouer maintenant
 

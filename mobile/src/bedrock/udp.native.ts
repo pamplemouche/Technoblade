@@ -14,16 +14,21 @@ class DeviceUdpSocket implements UdpSocket {
   private port = 0;
   private messageHandler: ((message: UdpMessage) => void) | null = null;
 
+  constructor() {
+    // Un seul écouteur pour toute la vie du socket : `onMessage` ne fait que
+    // remplacer le destinataire, sinon chaque appel dupliquerait les paquets.
+    this.socket.on('message', (data: Buffer | Uint8Array, info: { address: string; port: number }) => {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      this.messageHandler?.({ bytes, host: info.address, port: info.port });
+    });
+  }
+
   get localPort(): number {
     return this.port;
   }
 
   onMessage(handler: (message: UdpMessage) => void): void {
     this.messageHandler = handler;
-    this.socket.on('message', (data: Buffer | Uint8Array, info: { address: string; port: number }) => {
-      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-      this.messageHandler?.({ bytes, host: info.address, port: info.port });
-    });
   }
 
   onError(handler: (error: Error) => void): void {

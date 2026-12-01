@@ -25,6 +25,8 @@ export interface BedrockServerInfo {
   worldName: string;
   gamemode: string;
   address: string;
+  /** IP réelle du serveur : RakNet la veut dans ses en-têtes d'adresse. */
+  remoteAddress: string;
 }
 
 function writeBigInt64(value: bigint): Uint8Array {
@@ -70,6 +72,7 @@ export function decodePong(packet: Uint8Array): BedrockServerInfo | null {
     worldName: fields[7] ?? '',
     gamemode: fields[8] ?? '',
     address: '',
+    remoteAddress: '',
   };
 }
 
@@ -104,7 +107,8 @@ export function pingBedrockServer(
       const info = decodePong(message.bytes);
       if (!info) return;
       clearTimeout(timer);
-      resolve({ ...info, address: `${host}:${port}` });
+      socket.onMessage(() => undefined);
+      resolve({ ...info, address: `${host}:${port}`, remoteAddress: message.host });
     });
 
     socket.onError((error) => {

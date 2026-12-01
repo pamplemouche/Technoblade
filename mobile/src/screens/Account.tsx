@@ -4,6 +4,7 @@ import { BridgeClient, BridgeError, BridgeStatus } from '../api';
 import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
 import { BedrockServerInfo, parseEndpoint, pingBedrockServer } from '../bedrock/ping';
+import { RakNetClient } from '../bedrock/raknet';
 import { createUdpSocket } from '../bedrock/udp';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
@@ -28,7 +29,7 @@ export function AccountScreen() {
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [joinMessage, setJoinMessage] = useState<string | null>(null);
-  const [probe, setProbe] = useState<{ realm: string; info: BedrockServerInfo } | null>(null);
+  const [probe, setProbe] = useState<{ realm: string; info: BedrockServerInfo; mtu: number } | null>(null);
   const deadline = useRef(0);
   const polling = useRef(false);
 
@@ -163,7 +164,11 @@ export function AccountScreen() {
       await socket.bind();
       try {
         const info = await pingBedrockServer(socket, endpoint.host, endpoint.port);
-        setProbe({ realm: `${realm.name} (${address})`, info });
+        // Puis la connexion RakNet complète (MTU, guid, session fiable).
+        const client = new RakNetClient(socket, { mtu: 1400, timeoutMs: 4_000 });
+        const connection = await client.connect(endpoint.host, endpoint.port, info.remoteAddress);
+        setProbe({ realm: `${realm.name} (${address})`, info, mtu: connection.mtu });
+        client.close();
       } finally {
         socket.close();
       }
@@ -252,9 +257,10 @@ export function AccountScreen() {
               {probe.info.motd} · {probe.info.version} (protocole {probe.info.protocolVersion}) ·{' '}
               {probe.info.playersOnline}/{probe.info.playersMax}
             </Text>
+            <Text style={styles.probeLine}>RakNet connecté · MTU {probe.mtu}</Text>
             <Text style={styles.probeHint}>
-              RakNet répond depuis cet appareil. La couche de jeu Bedrock (connexion chiffrée) reste à
-              brancher sur ce transport.
+              Handshake RakNet réussi depuis cet appareil. Reste à brancher le login Bedrock (chaîne
+              JWT, X25519, AES-256-GCM) sur cette session pour jouer sans pont.
             </Text>
           </View>
         ) : null}

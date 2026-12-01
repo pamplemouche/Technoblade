@@ -30,11 +30,20 @@ le paquet de découverte RakNet est implémenté (`src/bedrock/ping.ts`) : le bo
 **depuis le téléphone** et affiche l'annonce du serveur (MOTD, version, protocole,
 joueurs). C'est la preuve que l'appareil parle bien UDP à un Realm.
 
-Ce qui reste pour jouer sans pont : la connexion RakNet (fiabilité, ACK, ordre,
-fragments), puis le login Bedrock (chaîne JWT signée ES384, échange de clés
-X25519, AES-256-GCM) et les paquets de jeu. Ces couches demandent un vrai serveur
-Bedrock pour être validées ; elles ne sont pas encore écrites, et l'app le dit au
-lieu de faire semblant.
+**La connexion RakNet est faite** (`src/bedrock/raknet.ts`) : négociation du MTU,
+`Connection Request` / `Accepted`, puis datagrammes fiables — numérotation,
+accusés ACK/NACK, renvoi sur perte, remise dans l'ordre, découpage des gros
+paquets. Le bouton *Tester* va jusqu'au bout : ping, puis connexion, et affiche le
+MTU négocié. Neuf tests la valident contre un faux serveur RakNet en UDP réel
+(`tests/raknet.test.ts`) : ordre des messages du handshake, magic et guid sur le
+fil, paquet dans les deux sens, fragmentation/recomposition, renvoi quand l'accusé
+se perd (sans doublon), remise dans l'ordre quand deux paquets arrivent à
+l'envers.
+
+Ce qui reste pour jouer sans pont : le login Bedrock (chaîne JWT signée ES384,
+échange X25519, AES-256-GCM) et les paquets de jeu. Cette couche demande un vrai
+serveur Bedrock pour être validée ; elle n'est pas écrite, et l'app le dit au lieu
+de faire semblant.
 
 ### Pourquoi Bedrock passe par un pont
 
@@ -128,6 +137,8 @@ produisent des binaires installables — sans secret, sans compte développeur.
   intervention) ;
 - **bedrock** — ping RakNet réellement envoyé à un serveur UDP local (annonce
   MCPE, magic, guid, expiration) ;
+- **raknet** — handshake complet, datagrammes fiables, fragmentation, renvois et
+  remise dans l'ordre, contre un faux serveur RakNet en UDP réel ;
 - **auth** — le flux Microsoft et les Realms Bedrock tournent contre un vrai
   serveur HTTP local : client public et scope, code d'appareil, attente, échange
   XBL puis XSTS (audience Bedrock vérifiée), code expiré, absence de profil Xbox,
@@ -144,7 +155,7 @@ mobile/
 │   └── silence.wav            boucle de silence pour le maintien en vie
 ├── src/
 │   ├── auth/                  Microsoft (code d'appareil), Realms Bedrock, jetons
-│   ├── bedrock/               transport UDP, découverte RakNet (ping/pong)
+│   ├── bedrock/               UDP, RakNet (handshake, ACK, ordre, fragments)
 │   ├── brain/                 CharLM, BM25, esprit, répliques (port de Swift)
 │   ├── mc/                    protocole, client Java, agent autonome
 │   ├── device/                session locale, compte, socket natif, maintien en vie
