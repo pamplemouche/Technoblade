@@ -8,10 +8,14 @@ on:
     branches: [main]
     paths:
       - "mobile/**"
+      - "content/**"
+      - "tools/**"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
       - "mobile/**"
+      - "content/**"
+      - "tools/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
