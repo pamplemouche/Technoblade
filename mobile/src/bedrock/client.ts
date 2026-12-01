@@ -16,13 +16,16 @@
  *   ← play_status(player_spawn)       → set_local_player_as_initialized
  */
 
-import { Cipher, createCipher, generateKeyPair } from './crypto';
+import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
 import { BedrockCodec, Packet, schemaForProtocol } from './codec';
 import { BedrockFraming } from './frame';
+import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
 import { RakNetClient } from './raknet';
 import { UdpSocket, createUdpSocket } from './udp';
 import { pingBedrockServer } from './ping';
+import { BedrockWorld, distanceTo } from './world';
+import { Vec3 } from '../agent/types';
 
 export type BedrockStatus =
   | 'idle'
@@ -46,6 +49,10 @@ export interface BedrockClientOptions {
   version?: string;
   deviceOS?: number;
   language?: string;
+  /** Paire de clés imposée : la chaîne signée par Mojang porte sa clé publique. */
+  keys?: KeyPair;
+  /** Chaîne d'identité signée par Mojang, pour un Realm ou un serveur officiel. */
+  chain?: string[];
 }
 
 export interface SpawnState {
@@ -55,6 +62,25 @@ export interface SpawnState {
   worldName: string;
 }
 
+/** Événements du monde, consommés par l'agent autonome. */
+export type BedrockEvent =
+  | { type: 'chat'; text: string }
+  | { type: 'health'; health: number }
+  | { type: 'block'; position: Vec3; block: number }
+  | { type: 'error'; message: string };
+
+/** Action de bloc envoyée dans `player_auth_input` (paquet unique des modernes). */
+export interface BlockAction {
+  action: string;
+  position: Vec3;
+  face: number;
+}
+
+/** Vitesse de marche de l'agent, en blocs par tick (20 ticks/s). */
+const WALK_STEP = 0.22;
+const WALK_INTERVAL_MS = 50;
+const BREAK_MS = 250;
+
 export class BedrockClient {
   private socket: UdpSocket | null = null;
   private raknet: RakNetClient | null = null;
@@ -63,11 +89,23 @@ export class BedrockClient {
   private cipher: Cipher | null = null;
   private loginOptions: LoginOptions | null = null;
   private tick = 0n;
+  private readonly listeners = new Set<(event: BedrockEvent) => void>();
+  private walkTimer: ReturnType<typeof setInterval> | null = null;
+  private walkTarget: Vec3 | null = null;
+  private lastSentPosition: Vec3 = { x: 0, y: 64, z: 0 };
 
   status: BedrockStatus = 'idle';
   protocolVersion = 0;
   version = '';
+  /** Adresse affichée dans les journaux de l'agent. */
+  serverLabel = '';
+  /** Nom du compte, pour filtrer ses propres lignes de chat. */
+  username = '';
   spawn: SpawnState | null = null;
+  /** Ce que le client sait du monde : position, vie, entités, barre rapide. */
+  readonly world = new BedrockWorld();
+  /** Vingt dernières lignes de discussion utiles au cerveau. */
+  readonly recentChat: string[] = [];
 
   onStatus: (status: BedrockStatus, detail?: string) => void = () => undefined;
   onChat: (message: string) => void = () => undefined;
@@ -97,15 +135,18 @@ export class BedrockClient {
       version = version || info.version;
     }
 
+    this.serverLabel = `${options.host}:${options.port}`;
+    this.username = options.profile.name;
     this.codec = new BedrockCodec(schemaForProtocol(protocolVersion));
     this.protocolVersion = protocolVersion;
     this.version = version || this.codec.version;
     this.framing = new BedrockFraming({ compressorInHeader: protocolVersion >= 649 });
 
-    const keys = generateKeyPair();
+    const keys = options.keys ?? generateKeyPair();
     this.loginOptions = {
       profile: options.profile,
       keys,
+      chain: options.chain,
       protocolVersion: this.codec.protocolVersion,
       version: this.version,
       serverAddress: `${options.host}:${options.port}`,
@@ -139,31 +180,235 @@ export class BedrockClient {
   }
 
   /** Envoie une entrée joueur : déplacement et orientation. */
-  sendInput(position: { x: number; y: number; z: number }, yaw = 0, pitch = 0, move = { x: 0, z: 0 }, flags: string[] = []): void {
-    const inputFlags: Record<string, boolean> = { handled_teleport: true, received_server_data: true };
-    for (const flag of flags) inputFlags[flag] = true;
+  sendInput(
+    position: { x: number; y: number; z: number },
+    yaw = 0,
+    pitch = 0,
+    move = { x: 0, z: 0 },
+    flags: string[] = [],
+    blockActions: BlockAction[] = []
+  ): void {
+    const delta = {
+      x: position.x - this.lastSentPosition.x,
+      y: position.y - this.lastSentPosition.y,
+      z: position.z - this.lastSentPosition.z,
+    };
+    this.lastSentPosition = { x: position.x, y: position.y, z: position.z };
     this.tick += 1n;
-    this.send('player_auth_input', {
+
+    const common = {
       pitch,
       yaw,
       position,
       move_vector: move,
       head_yaw: yaw,
-      input_data: inputFlags,
       input_mode: 'mouse',
       play_mode: 'normal',
       interaction_model: 'crosshair',
       interact_rotation: { x: 0, z: 0 },
       tick: this.tick,
-      delta: { x: 0, y: 0, z: 0 },
+      delta,
       analogue_move_vector: { x: move.x, z: move.z },
       camera_orientation: { x: pitch, y: yaw, z: 0 },
       raw_move_vector: { x: move.x, z: move.z },
+    };
+
+    if (this.codec?.modernInput) {
+      // 1.26 : une liste de drapeaux, la casse de bloc hors de `input_data`.
+      this.send('player_auth_input', {
+        ...common,
+        input_data: ['handled_teleport', 'received_server_data', ...flags],
+        block_action: blockActions.length > 0 ? blockActions : undefined,
+      });
+      return;
+    }
+
+    const inputFlags: Record<string, boolean> = { handled_teleport: true, received_server_data: true };
+    if (blockActions.length > 0) inputFlags.block_action = true;
+    for (const flag of flags) inputFlags[flag] = true;
+    this.send('player_auth_input', { ...common, input_data: inputFlags, block_action: blockActions });
+  }
+
+  /** Session utilisable : le login est passé, le monde peut être piloté. */
+  get isJoined(): boolean {
+    return this.status === 'logged_in' || this.status === 'playing';
+  }
+
+  get playerPosition(): Vec3 {
+    return this.world.position;
+  }
+
+  get playerHealth(): { health: number; food: number } {
+    return { health: this.world.health, food: this.world.food };
+  }
+
+  /** Abonnement aux événements du monde (retourne la fonction de retrait). */
+  onEvent(listener: (event: BedrockEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Marche vers une cible à 20 pas par seconde. Le serveur fait foi : ses
+   * corrections (`move_player`) replacent le monde, et la boucle s'arrête net.
+   */
+  moveTo(target: Vec3, yaw?: number): boolean {
+    if (!this.isJoined) return false;
+    this.walkTarget = { x: target.x, y: target.y, z: target.z };
+    if (typeof yaw === 'number') this.world.yaw = yaw;
+    if (!this.walkTimer) this.walkTimer = setInterval(() => this.stepWalk(), WALK_INTERVAL_MS);
+    return true;
+  }
+
+  stopMoving(): void {
+    this.walkTarget = null;
+    if (this.walkTimer) clearInterval(this.walkTimer);
+    this.walkTimer = null;
+  }
+
+  /** Casse un bloc : `start_break` puis `stop_break`, comme le ferait un joueur. */
+  dig(target: Vec3): boolean {
+    if (!this.isJoined) return false;
+    const position = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
+    this.swing();
+    this.authInput([{ action: 'start_break', position, face: 1 }]);
+    setTimeout(() => {
+      if (!this.isJoined) return;
+      this.authInput([{ action: 'stop_break', position, face: 1 }]);
+    }, BREAK_MS);
+    return true;
+  }
+
+  /** Frappe une entité ; sans argument, la plus proche hostile. */
+  attack(runtimeId?: bigint): boolean {
+    if (!this.isJoined) return false;
+    const target = runtimeId ?? this.world.nearestHostile(6)?.runtimeId;
+    if (!target) return false;
+    this.swing();
+    this.send('inventory_transaction', {
+      transaction: {
+        legacy: { legacy_request_id: 0 },
+        transaction_type: 'item_use_on_entity',
+        actions: [],
+        transaction_data: {
+          entity_runtime_id: target,
+          action_type: 'attack',
+          hotbar_slot: this.world.selectedSlot,
+          hand: 'main_hand',
+          held_item: this.itemStack(this.heldItemId()),
+          player_pos: this.world.position,
+          click_pos: { x: 0, y: 0, z: 0 },
+        },
+      },
     });
+    return true;
+  }
+
+  /** Mange : sélectionne un aliment de la barre rapide, puis l'utilise en l'air. */
+  eat(): boolean {
+    if (!this.isJoined) return false;
+    const slot = this.world.foodSlot();
+    if (slot < 0) return false;
+    if (slot !== this.world.selectedSlot) {
+      this.world.selectedSlot = slot;
+      this.send('player_hotbar', { selected_slot: slot, window_id: 'inventory', select_slot: true });
+    }
+    const item = this.world.hotbar[slot];
+    this.send('inventory_transaction', {
+      transaction: {
+        legacy: { legacy_request_id: 0 },
+        transaction_type: 'item_use',
+        actions: [],
+        transaction_data: {
+          action_type: 'click_air',
+          trigger_type: 'player_input',
+          block_position: { x: 0, y: 0, z: 0 },
+          // `u8` en 1.26, `zigzag32` en 1.21 : 0 passe dans les deux, et le
+          // serveur ignore la face d'un clic dans le vide.
+          face: 0,
+          hotbar_slot: slot,
+          hand: 'main_hand',
+          held_item: this.itemStack(item?.networkId ?? 0, item?.count ?? 1),
+          player_pos: this.world.position,
+          click_pos: { x: 0, y: 0, z: 0 },
+          block_runtime_id: 0,
+          client_prediction: 'success',
+          client_cooldown_state: 'off',
+        },
+      },
+    });
+    return true;
+  }
+
+  /** Renvoie la position d'apparition après une mort. */
+  respawn(): void {
+    if (!this.isJoined) return;
+    this.send('respawn', {
+      position: { x: 0, y: 0, z: 0 },
+      state: 2,
+      runtime_entity_id: this.spawn?.runtimeEntityId ?? this.world.selfId ?? 0n,
+    });
+    this.world.health = 20;
+  }
+
+  /** Geste de bras : le serveur l'attend avant de valider une frappe. */
+  swing(): void {
+    if (!this.isJoined) return;
+    this.send('animate', { action_id: 'swing_arm', runtime_entity_id: this.world.selfId ?? 0n, data: 0, has_swing_source: false, hand: 'main_hand' });
+  }
+
+  private authInput(blockActions: BlockAction[], move = { x: 0, z: 0 }): void {
+    this.sendInput(this.world.position, this.world.yaw, this.world.pitch, move, [], blockActions);
+  }
+
+  /**
+   * Un objet complet, tel que les deux schémas embarqués l'attendent : `Item`
+   * (1.21) demande `has_stack_id` + `stack_id`, `ItemV4` (1.26) accepte les
+   * mêmes clés. Les champs en trop sont ignorés par protodef.
+   */
+  private itemStack(networkId: number, count = 1): Record<string, unknown> {
+    if (networkId === 0) return { network_id: 0 };
+    return {
+      network_id: networkId,
+      count,
+      metadata: 0,
+      has_stack_id: true,
+      stack_id: 0,
+      block_runtime_id: 0,
+      extra: { has_nbt: 'false', can_place_on: [], can_destroy: [] },
+    };
+  }
+
+  private heldItemId(): number {
+    return this.world.selectedItem()?.networkId ?? 0;
+  }
+
+  private stepWalk(): void {
+    const target = this.walkTarget;
+    if (!target || !this.isJoined) {
+      this.stopMoving();
+      return;
+    }
+    const from = this.world.position;
+    const distance = distanceTo(from, target);
+    if (distance < 0.5) {
+      this.stopMoving();
+      this.sendInput(from, this.world.yaw, this.world.pitch);
+      return;
+    }
+    const step = Math.min(WALK_STEP, distance);
+    const dx = ((target.x - from.x) / distance) * step;
+    const dz = ((target.z - from.z) / distance) * step;
+    const next = { x: from.x + dx, y: from.y, z: from.z + dz };
+    this.world.yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+    this.world.position = next;
+    this.sendInput(next, this.world.yaw, this.world.pitch, { x: dx / step, z: dz / step }, ['sprinting']);
   }
 
   close(reason = 'fermeture locale'): void {
     if (this.status === 'closed') return;
+    this.stopMoving();
+    this.listeners.clear();
     this.setStatus('closed');
     try {
       this.raknet?.close(reason);
@@ -199,6 +444,7 @@ export class BedrockClient {
   /** Traite un paquet déjà décodé (séparé pour être testable sans réseau). */
   protected dispatchPacket(decoded: Packet): void {
     this.onPacket(decoded.name, decoded.params);
+    this.world.apply(decoded.name, decoded.params);
 
     switch (decoded.name) {
       case 'network_settings': {
@@ -242,7 +488,18 @@ export class BedrockClient {
       case 'text': {
         const params = decoded.params;
         const message = params.message ?? params.parameters?.[0] ?? '';
+        this.recentChat.push(String(message));
+        if (this.recentChat.length > 20) this.recentChat.shift();
         this.onChat(String(message));
+        this.emit({ type: 'chat', text: String(message) });
+        return;
+      }
+      case 'set_health': {
+        this.emit({ type: 'health', health: this.world.health });
+        return;
+      }
+      case 'update_block': {
+        this.emit({ type: 'block', position: decoded.params.position, block: Number(decoded.params.block_runtime_id) });
         return;
       }
       case 'disconnect': {
@@ -293,5 +550,16 @@ export class BedrockClient {
     if (this.status === 'error' || this.status === 'closed') return;
     this.setStatus('error', error.message);
     this.onError(error);
+    this.emit({ type: 'error', message: error.message });
+  }
+
+  private emit(event: BedrockEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // un abonné fautif ne doit pas couper la réception
+      }
+    }
   }
 }

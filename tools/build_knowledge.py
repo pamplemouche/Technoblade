@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Construit la base de connaissances et le corpus d'entraînement.
+"""Construit la base de connaissances de l'application.
 
     python3 tools/build_knowledge.py --fetch        # wiki Minecraft (réseau)
     python3 tools/build_knowledge.py --selftest     # hors ligne, vérifie le format
-    python3 tools/build_knowledge.py --corpus       # régénère wiki.jsonl et corpus.txt
+    python3 tools/build_knowledge.py --corpus       # régénère wiki.jsonl
 
 Sorties :
-    Sources/TechnoMind/Resources/wiki.jsonl   une fiche par fragment
-    Sources/TechnoMind/Resources/corpus.txt   texte d'entraînement du réseau
+    content/wiki.jsonl   une fiche par fragment (titre + texte)
 """
 
 from __future__ import annotations
@@ -22,11 +21,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-RESOURCES = ROOT / "Sources" / "TechnoMind" / "Resources"
+RESOURCES = ROOT / "content"
 WIKI = RESOURCES / "wiki.jsonl"
-CORPUS = RESOURCES / "corpus.txt"
-YOUTUBE = RESOURCES / "youtube.txt"
-PERSONA = ROOT / "Sources" / "TechnoCore" / "Resources" / "corpus.json"
 # Fiches relues à la main (français, vérifiées) et pages récupérées du wiki.
 CURATED = ROOT / "tools" / "curated_wiki.jsonl"
 FETCHED = ROOT / "tools" / "fetched_wiki.jsonl"
@@ -123,29 +119,12 @@ def chunk(title: str, text: str) -> list[dict]:
     return [c for c in chunks if len(c["text"]) > 80]
 
 
-def build_corpus(chunks: list[dict], tutorials: str) -> str:
-    lines = [f"{c['title']}. {c['text']}" for c in chunks]
-    if tutorials:
-        lines.append(tutorials.strip())
-    # Phrases tirées des tutoriels Bedrock (tools/ingest_youtube.py) : elles
-    # gardent le vocabulaire des fermes et le ton des vidéos, sans dépendre
-    # d'une nouvelle collecte à chaque régénération.
-    if YOUTUBE.exists():
-        lines.extend(line for line in YOUTUBE.read_text(encoding="utf-8").splitlines() if line.strip())
-    if PERSONA.exists():
-        persona = json.loads(PERSONA.read_text(encoding="utf-8"))
-        lines.extend(persona.get("lines", []))
-    return "\n".join(lines) + "\n"
-
-
-def write(chunks: list[dict], tutorials: str = "") -> None:
+def write(chunks: list[dict]) -> None:
     RESOURCES.mkdir(parents=True, exist_ok=True)
     with WIKI.open("w", encoding="utf-8") as handle:
         for entry in chunks:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    CORPUS.write_text(build_corpus(chunks, tutorials), encoding="utf-8")
     print(f"{len(chunks)} fiches → {WIKI.relative_to(ROOT)}")
-    print(f"corpus → {CORPUS.relative_to(ROOT)} ({CORPUS.stat().st_size} octets)")
 
 
 def load_chunks() -> list[dict]:
@@ -197,16 +176,7 @@ def do_fetch(limit: int | None = None) -> None:
         for entry in chunks:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    write(merged(chunks), tutorials_text())
-
-
-def tutorials_text() -> str:
-    """Extrait les tutoriels déjà présents : le wiki ne les contient pas."""
-    if not CORPUS.exists():
-        return ""
-    existing = CORPUS.read_text(encoding="utf-8")
-    marker = "Salut à tous, aujourd'hui on démarre une survie"
-    return existing[existing.index(marker):].split("\n")[0] if marker in existing else ""
+    write(merged(chunks))
 
 
 def do_selftest() -> None:
@@ -222,9 +192,6 @@ def do_selftest() -> None:
     assert all(len(c["text"]) > 80 for c in chunks), "fragment trop court"
     assert len(chunks[0]["text"]) <= CHUNK_SIZE + 200, "fragment trop long"
 
-    corpus = build_corpus(chunks, "tutoriel")
-    assert "Diamant." in corpus and "tutoriel" in corpus
-
     curated = load_jsonl(CURATED)
     assert len(curated) >= 40, "fiches vérifiées manquantes"
     fetched = load_jsonl(FETCHED)
@@ -236,7 +203,7 @@ def do_selftest() -> None:
         assert required in joined, f"fiche manquante : {required}"
     print(
         f"auto-test OK : {len(curated)} fiches vérifiées + {len(fetched)} récupérées "
-        f"= {len(existing)} fiches, découpage et corpus conformes"
+        f"= {len(existing)} fiches, découpage conforme"
     )
 
 
@@ -245,7 +212,7 @@ def main() -> None:
     parser.add_argument("--fetch", action="store_true", help="télécharge le wiki (réseau)")
     parser.add_argument("--limit", type=int, default=None, help="nombre de titres à demander (défaut : tous)")
     parser.add_argument("--selftest", action="store_true", help="vérifie le format hors ligne")
-    parser.add_argument("--corpus", action="store_true", help="régénère corpus.txt")
+    parser.add_argument("--corpus", action="store_true", help="régénère wiki.jsonl depuis les fiches versionnées")
     arguments = parser.parse_args()
 
     if arguments.fetch:
@@ -254,7 +221,7 @@ def main() -> None:
         do_selftest()
     elif arguments.corpus:
         fetched = load_jsonl(FETCHED)
-        write(merged([dict(entry, text=clean(entry["text"])) for entry in fetched]), tutorials_text())
+        write(merged([dict(entry, text=clean(entry["text"])) for entry in fetched]))
     else:
         parser.print_help()
 

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { getMind } from './src/brain';
 import { LocalSession, SessionSnapshot } from './src/device/session';
 import { AccountScreen } from './src/screens/Account';
 import { DeviceScreen } from './src/screens/Device';
@@ -21,7 +20,6 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('play');
   const [session, setSession] = useState<LocalSession | null>(null);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
-  const [parameters, setParameters] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -31,7 +29,6 @@ export default function App() {
       setSnapshot(created.snapshot());
       created.subscribe(setSnapshot);
     });
-    setParameters(getMind().parameterCount);
     return () => {
       alive = false;
     };
@@ -70,7 +67,7 @@ export default function App() {
       <View style={styles.body}>
         {tab === 'play' ? <PlayScreen session={session} snapshot={snapshot} /> : null}
         {tab === 'account' ? <AccountScreen /> : null}
-        {tab === 'mind' ? <MindScreen session={session} parameters={parameters} /> : null}
+        {tab === 'mind' ? <MindScreen session={session} /> : null}
         {tab === 'device' ? <DeviceScreen session={session} snapshot={snapshot} /> : null}
       </View>
 

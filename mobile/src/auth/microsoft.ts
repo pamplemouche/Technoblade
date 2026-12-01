@@ -8,6 +8,11 @@
  *
  * Aucun secret n'est embarqué : `00000000402b5328` est le client public des
  * lanceurs Minecraft. Les jetons restent sur l'appareil (expo-secure-store).
+ *
+ * Ce client appartient à **Live Connect**, pas à Entra ID : la demande de code
+ * doit partir de `login.live.com/oauth20_connect.srf`. Sur le point d'entrée
+ * `login.microsoftonline.com/consumers`, Entra ID ne connaît pas cet
+ * identifiant et répond « AADSTS700016 : application introuvable ».
  */
 
 export interface AuthEndpoints {
@@ -21,8 +26,8 @@ export interface AuthEndpoints {
 export const MINECRAFT_CLIENT_ID = '00000000402b5328';
 
 export const DEFAULT_ENDPOINTS: AuthEndpoints = {
-  deviceCode: 'https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode',
-  token: 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token',
+  deviceCode: 'https://login.live.com/oauth20_connect.srf',
+  token: 'https://login.live.com/oauth20_token.srf',
   xboxUserAuth: 'https://user.auth.xboxlive.com/user/authenticate',
   xsts: 'https://xsts.auth.xboxlive.com/xsts/authorize',
   realmsBase: 'https://pocket.realms.minecraft.net',
@@ -45,6 +50,8 @@ export interface Account {
   xuid: string;
   userHash: string;
   xstsToken: string;
+  /** Jeton Xbox Live brut : nécessaire pour une seconde audience (Minecraft). */
+  xblToken?: string;
   refreshToken?: string;
   /** Date (ms) d'obtention du jeton XSTS ; il expire en ~12 h. */
   obtainedAt: number;
@@ -64,7 +71,7 @@ export class AuthError extends Error {
   }
 }
 
-interface XBLToken {
+export interface XBLToken {
   token: string;
   userHash: string;
   gamertag: string;
@@ -94,10 +101,10 @@ export class MicrosoftAuth {
     const response = await this.fetchImpl(this.endpoints.deviceCode, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: form({ client_id: this.clientId, scope: BEDROCK_SCOPE }),
+      body: form({ client_id: this.clientId, scope: BEDROCK_SCOPE, response_type: 'device_code' }),
     });
     const text = await response.text();
-    if (!response.ok) throw new AuthError('server', `Microsoft ${response.status} : ${text.slice(0, 200)}`);
+    if (!response.ok) throw new AuthError('server', microsoftError(response.status, text));
 
     const body = parseJson(text);
     if (!body?.device_code || !body?.user_code || !body?.verification_uri) {
@@ -151,7 +158,7 @@ export class MicrosoftAuth {
       case 'authorization_declined':
         return { status: 'failed', message: 'Connexion refusée depuis le site Microsoft.' };
       default:
-        return { status: 'failed', message: text.slice(0, 200) || `Microsoft ${response.status}` };
+        return { status: 'failed', message: microsoftError(response.status, text) };
     }
   }
 
@@ -189,9 +196,23 @@ export class MicrosoftAuth {
       xuid: xsts.xuid || xbl.xuid,
       userHash: xsts.userHash,
       xstsToken: xsts.token,
+      xblToken: xbl.token,
       refreshToken,
       obtainedAt: Date.now(),
     };
+  }
+
+  /**
+   * Jeton XSTS pour une autre audience. Bedrock en demande deux : les Realms
+   * (`pocket.realms`) pour l'API, et `multiplayer.minecraft.net` pour se faire
+   * signer une chaîne d'identité et rejoindre le monde.
+   */
+  async xstsFor(relyingParty: string, account: Account): Promise<XBLToken> {
+    if (!account.xblToken) {
+      throw new AuthError('xbl', 'Jeton Xbox Live absent : reconnectez le compte Microsoft.');
+    }
+    const token = await this.xstsToken(account.xblToken, account.userHash, relyingParty);
+    return { ...token, userHash: token.userHash || account.userHash };
   }
 
   private async xboxLiveToken(msAccessToken: string): Promise<XBLToken> {
@@ -206,13 +227,17 @@ export class MicrosoftAuth {
     });
   }
 
-  private async xstsToken(userToken: string, userHash: string): Promise<XBLToken> {
+  private async xstsToken(
+    userToken: string,
+    userHash: string,
+    relyingParty = `${this.endpoints.realmsBase}/`,
+  ): Promise<XBLToken> {
     const token = await this.tokenRequest(
       this.endpoints.xsts,
       {
         Properties: { SandboxId: 'RETAIL', UserTokens: [userToken] },
         // Realms **Bedrock** : c'est cette audience qui autorise `pocket.realms`.
-        RelyingParty: `${this.endpoints.realmsBase}/`,
+        RelyingParty: relyingParty,
         TokenType: 'JWT',
       },
       (body) => {
@@ -276,6 +301,16 @@ function parseJson(text: string): Record<string, any> | null {
   } catch {
     return null;
   }
+}
+
+/** Message lisible à partir du corps d'erreur de Microsoft, sans le bruit. */
+function microsoftError(status: number, text: string): string {
+  const body = parseJson(text);
+  const detail = String(body?.error_description ?? body?.error ?? '').split('\n')[0];
+  if (detail.includes('AADSTS700016')) {
+    return 'Microsoft ne reconnaît pas cette application (AADSTS700016) : la demande de code doit partir de Live Connect.';
+  }
+  return detail ? `Microsoft ${status} : ${detail.slice(0, 200)}` : `Microsoft ${status}`;
 }
 
 function form(fields: Record<string, string>): string {

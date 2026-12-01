@@ -8,10 +8,14 @@ on:
     branches: [main]
     paths:
       - "mobile/**"
+      - "content/**"
+      - "tools/**"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
       - "mobile/**"
+      - "content/**"
+      - "tools/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
@@ -40,6 +44,11 @@ jobs:
         working-directory: mobile
         run: npm ci --no-audit --no-fund
 
+      - name: Cohérence du savoir embarqué
+        run: |
+          python3 tools/build_knowledge.py --selftest
+          python3 tools/export_mobile_assets.py --check
+
       - name: Types et tests
         working-directory: mobile
         run: |
@@ -49,11 +58,11 @@ jobs:
       # `bedrock-protocol` sert d'oracle : il vérifie nos chaînes JWT, dérive les
       # mêmes clés et déchiffre nos paquets. Version figée pour que la CI ne
       # change pas de serveur de référence sans qu'on le sache.
-      - name: Login Bedrock contre un serveur de référence
+      - name: Login et autonomie contre un serveur de référence
         working-directory: mobile
         run: |
           npm i --no-save --no-audit --no-fund bedrock-protocol@3.44.0 prismarine-nbt@2.8.0
-          npx vitest run tests/bedrock-login.test.ts tests/nbt.test.ts
+          npx vitest run tests/bedrock-login.test.ts tests/bedrock-world.test.ts tests/bedrock-agent.test.ts tests/nbt.test.ts
 
       - name: Projet Gradle (Expo prebuild)
         working-directory: mobile
