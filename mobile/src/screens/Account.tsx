@@ -3,6 +3,7 @@ import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from
 import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
 import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../auth/mojang';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
+import { BedrockAgent, BedrockAgentOptions } from '../bedrock/agent';
 import { BedrockClient, BedrockStatus, SpawnState } from '../bedrock/client';
 import { KeyPair, generateKeyPair } from '../bedrock/crypto';
 import { Profile } from '../bedrock/login';
@@ -19,6 +20,10 @@ interface Session {
   version: string;
   spawn: SpawnState | null;
   messages: string[];
+  /** Le Blade joue-t-il tout seul ? */
+  autonomy: boolean;
+  /** Dernières décisions de l'agent, la plus récente en tête. */
+  journal: string[];
 }
 
 /** Identité complète : la clé et la chaîne signée par Mojang vont ensemble. */
@@ -46,6 +51,7 @@ export function AccountScreen() {
   const [chatDraft, setChatDraft] = useState('');
   const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
   const sessionClient = useRef<BedrockClient | null>(null);
+  const sessionAgent = useRef<BedrockAgent | null>(null);
   const deadline = useRef(0);
   const polling = useRef(false);
 
@@ -176,8 +182,35 @@ export function AccountScreen() {
     sessionClient.current = null;
     setRealmError(null);
 
-    const state: Session = { realm: label, status: 'connecting', detail: note, version: '', spawn: null, messages: [] };
-    const publish = () => setSession({ ...state, messages: [...state.messages] });
+    const state: Session = {
+      realm: label,
+      status: 'connecting',
+      detail: note,
+      version: '',
+      spawn: null,
+      messages: [],
+      autonomy: false,
+      journal: [],
+    };
+    const publish = () =>
+      setSession({ ...state, messages: [...state.messages], journal: [...state.journal] });
+
+    const startAgent = () => {
+      if (!sessionAgent.current) {
+        const options: BedrockAgentOptions = {
+          client,
+          onLog: (entry) => {
+            if (entry.kind === 'info') return;
+            state.journal = [`${entry.kind} · ${entry.text}`, ...state.journal].slice(0, 12);
+            publish();
+          },
+        };
+        sessionAgent.current = new BedrockAgent(options);
+      }
+      state.autonomy = true;
+      sessionAgent.current.start();
+      publish();
+    };
 
     const client = new BedrockClient();
     client.onStatus = (status: BedrockStatus, detail?: string) => {
@@ -188,17 +221,25 @@ export function AccountScreen() {
     client.onSpawn = (spawn: SpawnState) => {
       state.spawn = spawn;
       publish();
+      // L'agent attend le spawn : sa position avant `start_game` est fictive.
+      startAgent();
     };
     client.onChat = (message: string) => {
       state.messages = [...state.messages.slice(-60), message];
       publish();
     };
     client.onError = (failure: Error) => {
+      sessionAgent.current?.stop();
+      sessionAgent.current = null;
+      state.autonomy = false;
       state.status = 'error';
       state.detail = failure.message;
       publish();
     };
     client.onDisconnect = (message: string) => {
+      sessionAgent.current?.stop();
+      sessionAgent.current = null;
+      state.autonomy = false;
       state.status = 'closed';
       state.detail = message;
       publish();
@@ -243,7 +284,22 @@ export function AccountScreen() {
     setChatDraft('');
   };
 
+  const toggleAutonomy = () => {
+    const agent = sessionAgent.current;
+    const client = sessionClient.current;
+    if (!agent || !client) return;
+    if (agent.isRunning) {
+      agent.stop();
+      setSession((current) => (current ? { ...current, autonomy: false } : current));
+      return;
+    }
+    agent.start();
+    setSession((current) => (current ? { ...current, autonomy: true } : current));
+  };
+
   const leaveSession = () => {
+    sessionAgent.current?.stop();
+    sessionAgent.current = null;
     sessionClient.current?.close('départ volontaire');
     sessionClient.current = null;
     setSession(null);
@@ -331,6 +387,14 @@ export function AccountScreen() {
                 : 'hors du monde'}
             </Text>
             {session.detail ? <Text style={styles.probeHint}>{session.detail}</Text> : null}
+            <Button
+              title={session.autonomy ? 'Reprendre la main' : 'Laisser jouer le Blade'}
+              variant={session.autonomy ? 'secondary' : 'primary'}
+              onPress={toggleAutonomy}
+            />
+            {session.journal.length ? (
+              <Text style={styles.probeHint}>{session.journal.slice(0, 5).join('\n')}</Text>
+            ) : null}
             {session.messages.length ? (
               <Text style={styles.probeLine}>{session.messages.slice(-4).join('\n')}</Text>
             ) : (

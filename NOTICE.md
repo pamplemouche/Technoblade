@@ -32,6 +32,8 @@ hommage.
 - Ne pas utiliser le personnage pour désinformer, harceler, usurper une identité
   ou faire croire à la présence de la personne réelle.
 - Ne pas déployer le bot sur des serveurs sans l'accord de leurs administrateurs.
+- L'agent autonome **modifie le monde** : il casse des blocs et se déplace seul.
+  Ne le laissez pas jouer sans surveillance sur une carte où ces dégâts gênent.
 
 ## Mémoire
 

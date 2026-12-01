@@ -92,9 +92,45 @@ export interface VersionSchema {
   types: Record<string, unknown>;
 }
 
+/**
+ * Deux réparations que le compilateur de protodef fait tout seul et que son
+ * interpréteur, lui, exige explicitement :
+ *
+ * - un `switch` sans `default` refuse d'encoder un champ absent (`animate`,
+ *   `player_auth_input`) ;
+ * - les `compareTo` pointés (`input_data.block_action`) sont lus par
+ *   l'interpréteur avec `/` comme séparateur, donc `input_data/block_action`.
+ *   Sans ça, la condition est toujours fausse et le champ disparaît du paquet.
+ *
+ * Les expressions (`a || b`) ne sont pas traduisibles : elles gardent leur
+ * `default`, ces paquets-là ne sont pas utilisés par l'agent.
+ */
+function repairSchema(types: Record<string, unknown>): Record<string, unknown> {
+  const seen = new Set<unknown>();
+  const walk = (node: any): void => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const type = node.type;
+    if (Array.isArray(type) && type[0] === 'switch' && type[1] && typeof type[1] === 'object') {
+      const spec = type[1];
+      if (!('default' in spec)) spec.default = 'void';
+      if (typeof spec.compareTo === 'string' && /^[A-Za-z_][\w.]*$/.test(spec.compareTo)) {
+        spec.compareTo = spec.compareTo.replace(/\./g, '/');
+      }
+    }
+    for (const key of Object.keys(node)) walk(node[key]);
+  };
+  walk(types);
+  return types;
+}
+
 export const BUNDLED_VERSIONS: VersionSchema[] = [
-  { version: '1.21.70', protocolVersion: 786, types: (schema12170 as any).types },
-  { version: '1.26.60', protocolVersion: 2225, types: (schema12660 as any).types },
+  { version: '1.21.70', protocolVersion: 786, types: repairSchema((schema12170 as any).types) },
+  { version: '1.26.60', protocolVersion: 2225, types: repairSchema((schema12660 as any).types) },
 ];
 
 /** Version embarquée la plus proche du protocole annoncé par le serveur. */
@@ -123,6 +159,17 @@ export class BedrockCodec {
 
   get protocolVersion(): number {
     return this.schema.protocolVersion;
+  }
+
+  /**
+   * Depuis 1.26, `player_auth_input` porte un **tableau** de `InputData` (un
+   * drapeau par entrée) et sort `block_action` à la racine. En 1.21, `input_data`
+   * est un unique objet de drapeaux et `block_action` reste dans le même objet.
+   */
+  get modernInput(): boolean {
+    const fields = (this.schema.types as any).packet_player_auth_input?.[1];
+    const input = Array.isArray(fields) ? fields.find((field: any) => field.name === 'input_data') : null;
+    return Array.isArray(input?.type) && input.type[0] === 'array';
   }
 
   encode(name: string, params: Record<string, any> = {}): Uint8Array {

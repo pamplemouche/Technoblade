@@ -1,22 +1,17 @@
 /**
- * Agent autonome, porté de `AgentBrain`/`AgentRuntime` : il décide tout seul,
- * sur l'appareil, ce qu'il fait dans la partie.
+ * Agent de l'onglet « Jouer » : client Java Edition.
  *
- * Les décisions sont volontairement simples (règles, pas de modèle) : le réseau
- * de neurones sert à parler, pas à piloter. Chaque action est journalisée.
+ * Toute la décision vit dans `src/agent` ; ce fichier ne fait que traduire
+ * `JavaClient` vers le port commun (`AgentPort`).
  */
 
+import { AgentEvent, AgentRunner } from "../agent/runner";
+import { AgentAction, AgentLogEntry, AgentPort, Vec3 } from "../agent/types";
 import { Mind } from "../brain/mind";
-import { voiceLine, voiceReply } from "../brain/voice";
 import { BlockPos, ClientEvent, JavaClient } from "./client";
 
-export type AgentAction = "gatherWood" | "mineOre" | "explore" | "eat" | "goHome" | "wait";
-
-export interface AgentLogEntry {
-  at: number;
-  kind: "action" | "chat" | "info" | "error";
-  text: string;
-}
+export type { AgentAction, AgentLogEntry } from "../agent/types";
+export { BotPolicy } from "../agent/policy";
 
 export interface AgentOptions {
   client: JavaClient;
@@ -33,179 +28,140 @@ export interface AgentOptions {
   random?: () => number;
 }
 
-const BLOCK_AIR = 0;
+/** Traduit `JavaClient` vers le port commun, sans logique de décision. */
+export class JavaPort implements AgentPort {
+  private readonly client: JavaClient;
 
-export class BotAgent {
-  readonly client: JavaClient;
-  private readonly mind?: Mind;
-  private readonly tickMs: number;
-  private readonly speakEveryMs: number;
-  private readonly mineEveryMs: number;
-  private readonly roamEveryMs: number;
-  private readonly onLog?: (entry: AgentLogEntry) => void;
-  private readonly random: () => number;
-  private readonly timers: ReturnType<typeof setInterval>[] = [];
-  private unsubscribe: (() => void) | null = null;
-  private lastAction: AgentAction = "wait";
-  private running = false;
-
-  constructor(options: AgentOptions) {
-    this.client = options.client;
-    this.mind = options.mind;
-    this.tickMs = options.tickMs ?? 4_000;
-    this.speakEveryMs = options.speakEveryMs ?? 25_000;
-    this.mineEveryMs = options.mineEveryMs ?? 6_000;
-    this.roamEveryMs = options.roamEveryMs ?? 12_000;
-    this.onLog = options.onLog;
-    this.random = options.random ?? Math.random;
+  constructor(client: JavaClient) {
+    this.client = client;
   }
 
-  get isRunning(): boolean {
-    return this.running;
+  get joined(): boolean {
+    return this.client.isJoined;
   }
 
-  get action(): AgentAction {
-    return this.lastAction;
+  get position(): Vec3 {
+    return this.client.playerPosition;
   }
 
-  start(): void {
-    if (this.running) return;
-    this.running = true;
-    this.unsubscribe = this.client.onEvent((event) => this.handleEvent(event));
-    this.say(voiceLine("greeting", this.random));
-    this.log("info", `Session démarrée sur ${this.client.options.host}:${this.client.options.port}`);
-    this.timers.push(setInterval(() => this.decide(), this.tickMs));
-    this.timers.push(setInterval(() => this.mine(), this.mineEveryMs));
-    this.timers.push(setInterval(() => this.roam(), this.roamEveryMs));
-    this.timers.push(setInterval(() => this.chatter(), this.speakEveryMs));
+  get health(): number {
+    return this.client.playerHealth.health;
   }
 
-  stop(): void {
-    this.running = false;
-    for (const timer of this.timers.splice(0)) clearInterval(timer);
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+  get food(): number {
+    return this.client.playerHealth.food;
   }
 
-  /** Une réplique choisie par le cerveau embarqué (réseau + gabarits). */
-  speak(topic: string): void {
-    const answer = this.mind?.reply(topic);
-    this.say(answer && answer.source !== "fallback" ? answer.text : voiceLine("idle", this.random));
+  get label(): string {
+    return `${this.client.options.host}:${this.client.options.port}`;
+  }
+
+  get recentChat(): readonly string[] {
+    return this.client.recentChat.filter((line) => !line.includes(this.client.options.username));
   }
 
   say(text: string): void {
-    if (!this.client.isJoined) return;
-    try {
-      this.client.chat(text.slice(0, 250));
-      this.log("chat", text);
-    } catch (error) {
-      this.log("error", `chat impossible : ${(error as Error).message}`);
-    }
+    this.client.chat(text);
   }
 
-  /** Ordre venu de l'interface : `walk`, `dig`, `wait`. */
-  order(action: "walk" | "dig" | "wait", seconds = 3): void {
-    if (action === "dig") {
-      this.mine();
-      return;
-    }
-    if (action === "walk") {
-      this.step(this.random() > 0.5 ? 1 : -1, seconds);
-      this.lastAction = "explore";
-      this.log("action", `marche ${seconds} s`);
-      return;
-    }
-    this.lastAction = "wait";
-    this.log("action", "attend sagement");
-  }
-
-  private decide(): void {
-    if (!this.client.isJoined) return;
-    const { health, food } = this.client.playerHealth;
-
-    if (health < 5) {
-      this.lastAction = "goHome";
-      this.log("action", "vie basse : je me replie");
-      this.say(voiceLine("defeat", this.random));
-      return;
-    }
-    if (food < 7) {
-      this.lastAction = "eat";
-      this.log("action", "j'ai faim, je mange");
-      return;
-    }
-    if (this.lastAction === "wait" || this.lastAction === "explore") {
-      this.lastAction = "gatherWood";
-    }
-  }
-
-  /** Mine la colonne sous les pieds : c'est ce qu'un joueur ferait en premier. */
-  private mine(): void {
-    if (!this.client.isJoined) return;
-    const { x, y, z } = this.client.playerPosition;
-    const target: BlockPos = { x: Math.floor(x), y: Math.floor(y) - 1, z: Math.floor(z) };
+  dig(target: Vec3): boolean {
+    const block: BlockPos = { x: target.x, y: target.y, z: target.z };
     try {
       this.client.swing();
-      this.client.dig(target, 0);
-      this.client.dig(target, 2);
-      this.lastAction = "mineOre";
-      this.log("action", `mine en (${target.x}, ${target.y}, ${target.z})`);
-      if (this.random() < 0.25) this.say(voiceLine("mining", this.random));
-    } catch (error) {
-      this.log("error", `minage impossible : ${(error as Error).message}`);
+      this.client.dig(block, 0);
+      this.client.dig(block, 2);
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  private roam(): void {
-    if (!this.client.isJoined) return;
-    this.step(this.random() > 0.5 ? 1 : -1, 3);
-    this.lastAction = "explore";
-  }
-
-  private step(direction: number, seconds: number): void {
-    const position = this.client.playerPosition;
-    const distance = Math.max(1, Math.round(seconds));
+  moveTo(target: Vec3, yaw = 0): boolean {
     try {
-      this.client.moveTo(
-        { x: position.x + direction * distance, y: position.y, z: position.z },
-        direction > 0 ? 90 : -90,
-        0
-      );
-    } catch (error) {
-      this.log("error", `déplacement impossible : ${(error as Error).message}`);
+      this.client.moveTo(target, yaw, 0);
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  private chatter(): void {
-    if (!this.client.isJoined) return;
-    const recent = this.client.recentChat.filter((line) => !line.includes(this.client.options.username));
-    if (recent.length > 0 && this.random() < 0.6) {
-      this.say(voiceReply(recent[recent.length - 1], this.random));
-      return;
-    }
-    const topic = this.random() < 0.5 ? "Comment farmer des patates" : "Le Nether";
-    const answer = this.mind?.reply(topic);
-    this.say(answer && answer.source === "knowledge" ? answer.text.slice(0, 200) : voiceLine("idle", this.random));
+  eat(): boolean {
+    // Le client Java n'expose pas encore l'inventaire : l'agent le dit plutôt
+    // que de prétendre avoir mangé.
+    return false;
   }
 
-  private handleEvent(event: ClientEvent): void {
-    if (event.type === "chat") {
-      this.log("chat", event.text);
-    } else if (event.type === "health" && event.health <= 0) {
-      this.log("action", "je suis mort, je respawn");
-      try {
-        this.client.respawn();
-      } catch {
-        // le serveur fermera la session : inutile d'insister
-      }
-    } else if (event.type === "block" && event.state === BLOCK_AIR) {
-      // le bloc cassé est confirmé par le serveur
-    } else if (event.type === "error") {
-      this.log("error", event.message);
+  attack(): boolean {
+    try {
+      this.client.swing();
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  private log(kind: AgentLogEntry["kind"], text: string): void {
-    this.onLog?.({ at: Date.now(), kind, text });
+  respawn(): void {
+    try {
+      this.client.respawn();
+    } catch {
+      // le serveur fermera la session : inutile d'insister
+    }
+  }
+
+  subscribe(handler: (event: AgentEvent) => void): () => void {
+    return this.client.onEvent((event: ClientEvent) => {
+      if (event.type === "chat") handler({ type: "chat", text: event.text });
+      else if (event.type === "health" && event.health <= 0) handler({ type: "death" });
+      else if (event.type === "error") handler({ type: "error", message: event.message });
+    });
+  }
+}
+
+export class BotAgent {
+  readonly client: JavaClient;
+  private readonly runner: AgentRunner;
+
+  constructor(options: AgentOptions) {
+    this.client = options.client;
+    const port = new JavaPort(options.client);
+    this.runner = new AgentRunner({
+      port,
+      mind: options.mind,
+      tickMs: options.tickMs,
+      speakEveryMs: options.speakEveryMs,
+      mineEveryMs: options.mineEveryMs,
+      roamEveryMs: options.roamEveryMs,
+      random: options.random,
+      onLog: options.onLog,
+      subscribe: (handler) => port.subscribe(handler)
+    });
+  }
+
+  get isRunning(): boolean {
+    return this.runner.isRunning;
+  }
+
+  get action(): AgentAction {
+    return this.runner.action;
+  }
+
+  start(): void {
+    this.runner.start();
+  }
+
+  stop(): void {
+    this.runner.stop();
+  }
+
+  speak(topic: string): void {
+    this.runner.speak(topic);
+  }
+
+  say(text: string): void {
+    this.runner.say(text);
+  }
+
+  order(action: "walk" | "dig" | "wait", seconds = 3): void {
+    this.runner.order(action, seconds);
   }
 }

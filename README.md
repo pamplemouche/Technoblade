@@ -21,7 +21,7 @@ répliques sont dans le binaire de l'application.
 | Écran | Rôle |
 | --- | --- |
 | **Jouer** | session Minecraft, journal de l'agent, ordres (marcher, miner, attendre), chat |
-| **Realms** | compte Microsoft par code d'appareil, liste des Realms, bouton **Jouer**, serveur hors ligne |
+| **Realms** | compte Microsoft par code d'appareil, liste des Realms, bouton **Jouer**, serveur hors ligne ; l'agent prend la main dès le spawn |
 | **Esprit** | pose une question : réponse sourcée par le wiki, ou aveu honnête |
 | **Appareil** | maintien en vie en arrière-plan, état de la session |
 
@@ -30,6 +30,7 @@ répliques sont dans le binaire de l'application.
 | `mobile/src/brain` | intentions écrites à la main + recherche BM25 dans le wiki |
 | `mobile/src/bedrock` | client Bedrock natif : RakNet fiable, NBT, protodef, AES-256-CTR, login |
 | `mobile/src/auth` | Microsoft (code d'appareil), XSTS, chaîne Mojang, API Realms |
+| `mobile/src/agent` | **cerveau autonome** : politique de jeu commune, boucle de décision, journal |
 | `mobile/src/mc` | agent Java Edition (TCP) et son protocole |
 | `mobile/src/device` | session locale, journal, maintien en vie |
 | `content/wiki.jsonl` | base de connaissances (une fiche par ligne) |
@@ -106,6 +107,29 @@ python3 tools/export_mobile_assets.py --check
 relues à la main) et `tools/fetched_wiki.jsonl` (wiki brut). Ne pas l'éditer à la
 main : relancer la construction. La CI vérifie que l'asset embarqué est à jour.
 
+## Autonomie en jeu
+
+L'agent joue seul dès qu'une session est ouverte : il décide toutes les 1,5 s et
+agit sur le monde par paquets de jeu (`player_auth_input`), pas par triche.
+
+| Priorité | Déclencheur | Action |
+| --- | --- | --- |
+| 1 | monstre hostile à moins de 6 blocs | frappe |
+| 2 | vie < 5 | repli, le dit dans le chat |
+| 3 | nourriture (Java) / toutes les 2 min (Bedrock) | mange |
+| 4 | — | mine sous ses pieds, explore tous les 3 blocs, parle régulièrement |
+
+Le bouton **Reprendre la main** coupe l'agent sans fermer la session. Le journal
+de l'écran Realms montre ses dernières décisions.
+
+- **Java Edition** (`src/mc/agent.ts`) : déplacement, minage, frappe.
+- **Bedrock** (`src/bedrock/agent.ts`) : mêmes décisions, traduites en paquets
+  Bedrock modernes — entrées joueur à 20 Hz, `start_break`/`stop_break`,
+  `inventory_transaction` (attaque, repas), `player_hotbar`, `respawn`.
+- Bedrock ne transmet **pas** la satiété : l'agent mange périodiquement au lieu
+  d'attendre d'avoir faim. Il ne connaît pas encore la carte (pas de décodage des
+  sous-chunks `level_chunk`), d'où le minage « au jugé » sous ses pieds.
+
 ## Limites, dites franchement
 
 - **Realm de bout en bout** : le code de bout en bout existe (étapes 1 à 4) et les
@@ -114,6 +138,9 @@ main : relancer la construction. La CI vérifie que l'asset embarqué est à jou
   où ça s'arrête.
 - **Pas de rendu 3D** : le client joue (session, spawn, chat, ordres) mais
   n'affiche pas le monde.
+- **Pas de pathfinding** : l'agent creuse sous ses pieds et avance en ligne
+  droite. Il ne contourne pas les obstacles, ne cherche pas de minerai précis et
+  ne rentre pas se soigner : c'est une autonomie de survie, pas un bot minier.
 - **Pas de compte enfant** : un compte sans profil Xbox est refusé par Microsoft
   (`2148916233`), l'app l'explique.
 
@@ -121,11 +148,13 @@ main : relancer la construction. La CI vérifie que l'asset embarqué est à jou
 
 | Workflow | Contenu |
 | --- | --- |
-| `android.yml` | types, tests, login Bedrock contre un serveur de référence, APK |
+| `ci.yml` | types, tests, protocole contre un serveur de référence, bundle JS Android + iOS |
+| `android.yml` | types, tests, autonomie contre un serveur de référence, APK installable |
 | `ios.yml` | bundle et IPA non signé |
 
-Le job Android installe `bedrock-protocol` (version figée) comme **oracle** : il
-vérifie nos JWT, dérive les mêmes clés et déchiffre nos paquets.
+Les jobs installent `bedrock-protocol` (version figée) comme **oracle** : il
+vérifie nos JWT, dérive les mêmes clés, déchiffre nos paquets et **relit ceux que
+l'agent envoie** (marche, minage, attaque, repas, chat).
 
 ## Licence
 
