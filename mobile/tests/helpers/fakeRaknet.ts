@@ -21,6 +21,8 @@ export interface FakeRakNetServer {
   gamePackets: Uint8Array[];
   rawDatagrams: Uint8Array[];
   sentDatagrams: Uint8Array[];
+  /** Identifiants des paquets encapsulés reçus (handshake compris). */
+  payloadIds: number[];
   /** Paquets de jeu reçus du client, décodés en texte. */
   messages(): string[];
   send(payload: Uint8Array | string): void;
@@ -52,6 +54,7 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
     dropAcks: 0,
     hold: 0,
     held: [] as Uint8Array[],
+    payloadIds: [] as number[],
   };
 
   const sendTo = (bytes: Uint8Array) => {
@@ -95,20 +98,36 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
     }
   });
 
-  function handle(packet: Uint8Array, info: { address: string; port: number }): void {
+  function onPayload(payload: Uint8Array): void {
+    if (payload.length === 0) return;
+    state.payloadIds.push(payload[0]);
+    if (payload[0] === PACKET.CONNECTION_REQUEST) {
+      const reader = new ByteReader(payload.subarray(1));
+      reader.u64be(); // guid du client
+      const requestTime = reader.u64be();
+      const writer = new ByteWriter().u8(PACKET.CONNECTION_REQUEST_ACCEPTED);
+      writer.bytes(encodeAddress(state.client!.host, state.client!.port));
+      writer.u16be(0);
+      for (let index = 0; index < 20; index += 1) writer.bytes(encodeAddress('0.0.0.0', 0));
+      writer.u64be(requestTime).u64be(BigInt(Date.now()));
+      state.layer!.send(writer.toBytes());
+      return;
+    }
+    if (payload[0] === PACKET.NEW_INCOMING_CONNECTION) {
+      state.connected = true;
+      return;
+    }
+    state.gamePackets.push(payload);
+  }
 
-    if (state.connected) {
-      if (isAckPacket(packet)) {
-        state.layer?.handleDatagram(packet);
-        return;
-      }
+  function handle(packet: Uint8Array, info: { address: string; port: number }): void {
+    const layer = state.layer as RakNetLayer | null;
+    if (layer) {
       if (state.dropIncoming > 0) {
         state.dropIncoming -= 1;
         return;
       }
-      state.layer ??= new RakNetLayer(layerSocket, { host: info.address, port: info.port }, { mtu });
-      state.layer.onPayload = (payload) => state.gamePackets.push(payload);
-      state.layer.handleDatagram(packet);
+      layer.handleDatagram(packet);
       return;
     }
 
@@ -126,6 +145,10 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
         return;
       }
       case PACKET.OPEN_CONNECTION_REQUEST_2: {
+        // La couche fiable existe dès la réponse 2 : `Connection Request` et
+        // `Connection Request Accepted` voyagent encapsulés, comme chez un vrai serveur.
+        state.layer ??= new RakNetLayer(layerSocket, { host: info.address, port: info.port }, { mtu });
+        state.layer.onPayload = (payload) => onPayload(payload);
         sendTo(
           new ByteWriter()
             .u8(PACKET.OPEN_CONNECTION_REPLY_2)
@@ -138,38 +161,15 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
         );
         return;
       }
-      case PACKET.CONNECTION_REQUEST: {
-        const reader = new ByteReader(packet.subarray(1));
-        reader.u64be(); // guid du client
-        const requestTime = reader.u64be();
-        const writer = new ByteWriter().u8(PACKET.CONNECTION_REQUEST_ACCEPTED);
-        writer.bytes(encodeAddress(info.address, info.port));
-        writer.u16be(0);
-        for (let index = 0; index < 20; index += 1) writer.bytes(encodeAddress('0.0.0.0', 0));
-        writer.u64be(requestTime).u64be(BigInt(Date.now()));
-        sendTo(writer.toBytes());
-        return;
-      }
-      case PACKET.NEW_INCOMING_CONNECTION: {
-        state.connected = true;
-        // La couche existe dès la connexion : le serveur peut envoyer le premier.
-        state.layer ??= new RakNetLayer(layerSocket, { host: info.address, port: info.port }, { mtu });
-        state.layer.onPayload = (payload) => state.gamePackets.push(payload);
-        return;
-      }
+      case PACKET.CONNECTION_REQUEST:
+      case PACKET.NEW_INCOMING_CONNECTION:
       case PACKET.ACK:
       case PACKET.NACK: {
-        state.layer?.handleDatagram(packet);
+        (state.layer as RakNetLayer | null)?.handleDatagram(packet);
         return;
       }
       default: {
-        if (state.dropIncoming > 0) {
-          state.dropIncoming -= 1;
-          return;
-        }
-        state.layer ??= new RakNetLayer(layerSocket, { host: info.address, port: info.port }, { mtu });
-        state.layer.onPayload = (payload) => state.gamePackets.push(payload);
-        state.layer.handleDatagram(packet);
+        (state.layer as RakNetLayer | null)?.handleDatagram(packet);
       }
     }
   }
@@ -189,6 +189,9 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
     },
     get sentDatagrams() {
       return state.sentDatagrams;
+    },
+    get payloadIds() {
+      return state.payloadIds;
     },
     messages() {
       return state.gamePackets.map((payload) => new TextDecoder().decode(payload));

@@ -27,6 +27,7 @@ export const PACKET = {
   CONNECTION_REQUEST: 0x09,
   CONNECTION_REQUEST_ACCEPTED: 0x10,
   NEW_INCOMING_CONNECTION: 0x13,
+  INCOMPATIBLE_PROTOCOL_VERSION: 0x19,
   DISCONNECT: 0x15,
   ACK: 0xc0,
   NACK: 0xa0,
@@ -51,27 +52,39 @@ export interface EncapsulatedFrame {
   sequenceIndex?: number;
   orderingIndex?: number;
   orderingChannel?: number;
-  fragment?: { total: number; id: number; index: number };
+  /** `count` = nombre de fragments du message (champ `splitCount` de RakNet). */
+  fragment?: { count: number; id: number; index: number };
 }
 
-/** En-tête d'adresse RakNet : version, IPv4, port (7 octets). */
+/**
+ * En-tête d'adresse RakNet : version (4), IPv4, port (7 octets).
+ *
+ * Dans un message non connecté, seuls les quatre octets de l'IP sont
+ * complémentés ; la version et le port restent en clair. Les complémenter aussi
+ * fait rejeter le paquet par les serveurs (piège rencontré).
+ */
 export function encodeAddress(host: string, port: number, xored = false): Uint8Array {
   const octets = host.split('.').map(Number);
   if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
     throw new Error(`adresse IPv4 attendue, reçu « ${host} »`);
   }
-  const bytes = Uint8Array.from([4, ...octets, (port >> 8) & 0xff, port & 0xff]);
-  if (xored) for (let index = 0; index < bytes.length; index += 1) bytes[index] ^= 0xff;
-  return bytes;
+  return Uint8Array.from([
+    4,
+    ...octets.map((octet) => (xored ? octet ^ 0xff : octet)),
+    (port >> 8) & 0xff,
+    port & 0xff,
+  ]);
 }
 
 export function decodeAddress(reader: ByteReader, xored = false): { host: string; port: number } {
-  const mask = xored ? 0xff : 0;
-  const version = reader.u8() ^ mask;
+  const version = reader.u8();
   if (version !== 4) throw new Error(`version d’adresse RakNet inconnue : ${version}`);
   const octets: number[] = [];
-  for (let index = 0; index < 4; index += 1) octets.push(reader.u8() ^ mask);
-  const port = ((reader.u8() ^ mask) << 8) | (reader.u8() ^ mask);
+  for (let index = 0; index < 4; index += 1) {
+    const octet = reader.u8();
+    octets.push(xored ? octet ^ 0xff : octet);
+  }
+  const port = (reader.u8() << 8) | reader.u8();
   return { host: octets.join('.'), port };
 }
 
@@ -90,7 +103,7 @@ export function encodeFrame(frame: EncapsulatedFrame): Uint8Array {
     writer.u8(frame.orderingChannel ?? 0);
   }
   if (frame.fragment) {
-    writer.u32be(frame.fragment.total).u16be(frame.fragment.id).u32be(frame.fragment.index);
+    writer.u32be(frame.fragment.count).u16be(frame.fragment.id).u32be(frame.fragment.index);
   }
   return concatBytes(writer.toBytes(), frame.payload);
 }
@@ -114,15 +127,20 @@ export function decodeFrame(reader: ByteReader): EncapsulatedFrame {
     frame.orderingChannel = reader.u8();
   }
   if (split) {
-    frame.fragment = { total: reader.u32be(), id: reader.u16be(), index: reader.u32be() };
+    frame.fragment = { count: reader.u32be(), id: reader.u16be(), index: reader.u32be() };
   }
   frame.payload = reader.take(length);
   return frame;
 }
 
-/** Écrit un datagramme : numéro de séquence (24 bits LE) puis ses trames. */
+/**
+ * Écrit un datagramme : octet d'en-tête `0x80 | (séquence & 0x0f)`, numéro de
+ * séquence (24 bits LE), puis les trames. Le bit 0x80 marque un datagramme de
+ * données valide ; sans lui, un serveur RakNet le jette comme paquet hors
+ * connexion (piège rencontré : le handshake restait sans réponse).
+ */
 export function encodeDatagram(sequence: number, frames: Uint8Array[]): Uint8Array {
-  return concatBytes(new ByteWriter().u24le(sequence).toBytes(), ...frames);
+  return concatBytes(new ByteWriter().u8(0x80 | (sequence & 0x0f)).u24le(sequence).toBytes(), ...frames);
 }
 
 export interface AckRecord {
@@ -154,7 +172,8 @@ export function decodeAcks(packet: Uint8Array): AckRecord[] {
  */
 export function isAckPacket(bytes: Uint8Array): boolean {
   if (bytes.length < 4) return false;
-  if (bytes[0] !== PACKET.ACK && bytes[0] !== PACKET.NACK) return false;
+  const kind = bytes[0] & 0xe0;
+  if (kind !== PACKET.ACK && kind !== PACKET.NACK) return false;
   const count = (bytes[1] << 8) | bytes[2];
   if (count === 0) return false;
   const entrySize = bytes[3] === 1 ? 4 : 7;
@@ -189,7 +208,7 @@ export class RakNetLayer {
   private readonly ackQueue: number[] = [];
   private readonly seenReliable = new Set<number>();
   private readonly orderingBuffer = new Map<number, Uint8Array>();
-  private readonly fragments = new Map<number, { total: number; received: number; parts: Map<number, Uint8Array> }>();
+  private readonly fragments = new Map<number, { count: number; parts: Map<number, Uint8Array> }>();
   private expectedOrdering = 0;
 
   onPayload: (payload: Uint8Array) => void = () => undefined;
@@ -226,6 +245,7 @@ export class RakNetLayer {
 
     const id = this.fragmentId;
     this.fragmentId = (this.fragmentId + 1) & 0xffff;
+    const fragments = Math.ceil(payload.length / maxFragment);
     // Tous les fragments d'un même message partagent l'indice d'ordre : sinon
     // la remise dans l'ordre attendrait des indices qui n'arriveront jamais.
     const orderingIndex = this.nextOrderingIndex();
@@ -238,7 +258,7 @@ export class RakNetLayer {
           orderingIndex,
           orderingChannel: channel,
           payload: payload.subarray(offset, Math.min(offset + maxFragment, payload.length)),
-          fragment: { total: payload.length, id, index },
+          fragment: { count: fragments, id, index },
         }),
       );
     }
@@ -246,8 +266,10 @@ export class RakNetLayer {
   }
 
   handleDatagram(bytes: Uint8Array): void {
-    if (this.closed || bytes.length < 4) return; // un datagramme porte au moins sa séquence
+    if (this.closed || bytes.length < 5) return; // en-tête + séquence + au moins une trame
     const reader = new ByteReader(bytes);
+    const header = reader.u8();
+    if ((header & 0x80) === 0) return; // datagramme marqué invalide
     const sequence = reader.u24le();
     this.ackQueue.push(sequence);
 
@@ -322,14 +344,11 @@ export class RakNetLayer {
       this.deliver(frame, frame.payload);
       return;
     }
-    const { total, id, index } = frame.fragment;
-    const entry = this.fragments.get(id) ?? { total, received: 0, parts: new Map<number, Uint8Array>() };
-    if (!entry.parts.has(index)) {
-      entry.parts.set(index, frame.payload);
-      entry.received += frame.payload.length;
-      this.fragments.set(id, entry);
-    }
-    if (entry.received < entry.total) return;
+    const { count, id, index } = frame.fragment;
+    const entry = this.fragments.get(id) ?? { count, parts: new Map<number, Uint8Array>() };
+    entry.parts.set(index, frame.payload);
+    this.fragments.set(id, entry);
+    if (entry.parts.size < entry.count) return;
 
     const parts = [...entry.parts.entries()].sort((left, right) => left[0] - right[0]);
     this.fragments.delete(id);
@@ -393,6 +412,7 @@ export interface RakNetOptions {
 export class RakNetClient {
   private layer: RakNetLayer | null = null;
   private waiting: ((bytes: Uint8Array) => void) | null = null;
+  private payloadWaiter: ((payload: Uint8Array) => void) | null = null;
   private closed = false;
   private connection: RakNetConnection | null = null;
   private host = '';
@@ -401,7 +421,7 @@ export class RakNetClient {
   private readonly guid: bigint;
   private readonly mtu: number;
   private readonly timeoutMs: number;
-  private readonly protocolVersion: number;
+  private protocolVersion: number;
   private readonly layerOptions: Partial<LayerOptions>;
 
   onGamePacket: (payload: Uint8Array) => void = () => undefined;
@@ -465,22 +485,29 @@ export class RakNetClient {
       },
     );
 
+    // Certains serveurs renvoient la taille du datagramme reçu (MTU + 28) :
+    // on plafonne pour ne jamais dépasser la taille réellement utilisable.
+    const mtu = Math.min(reply.mtu, 1400);
+
+    // La suite du handshake passe par la couche fiable : `Connection Request
+    // Accepted` arrive encapsulé dans un datagramme, pas en message brut.
+    this.layer = new RakNetLayer(this.socket, { host: numeric, port }, { mtu, ...this.layerOptions });
+    this.layer.onPayload = (payload) => this.onLayerPayload(payload);
+    this.layer.onClose = (reason) => this.fail(reason);
+
     const requestTime = BigInt(Date.now());
-    const accepted = await this.step(
+    const accepted = await this.stepPayload(
       PACKET.CONNECTION_REQUEST_ACCEPTED,
-      () => this.sendRaw(new ByteWriter().u8(PACKET.CONNECTION_REQUEST).u64be(this.guid).u64be(requestTime).u8(0).toBytes()),
+      () => this.layer!.send(new ByteWriter().u8(PACKET.CONNECTION_REQUEST).u64be(this.guid).u64be(requestTime).u8(0).toBytes()),
       (reader) => {
         reader.skip(7 + 2 + 20 * 7); // adresse, index système, adresses internes
         return { requestTime: reader.u64be() };
       },
     );
 
-    this.sendRaw(this.newIncoming(accepted.requestTime));
-
-    this.connection = { host, port, address: numeric, mtu: reply.mtu, serverGuid: reply.serverGuid, security: reply.security };
-    this.layer = new RakNetLayer(this.socket, { host: numeric, port }, { mtu: reply.mtu, ...this.layerOptions });
+    this.connection = { host, port, address: numeric, mtu, serverGuid: reply.serverGuid, security: reply.security };
+    this.layer.send(this.newIncoming(accepted.requestTime));
     this.layer.onPayload = (payload) => this.onGamePacket(payload);
-    this.layer.onClose = (reason) => this.fail(reason);
     return this.connection;
   }
 
@@ -525,7 +552,7 @@ export class RakNetClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting = null;
-        reject(new Error('pas de réponse RakNet (UDP bloqué ou serveur fermé)'));
+        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué ou serveur fermé)`));
       }, this.timeoutMs);
 
       this.waiting = (bytes) => {
@@ -556,6 +583,14 @@ export class RakNetClient {
   private onMessage(bytes: Uint8Array): void {
     if (this.closed || bytes.length === 0) return;
     const id = bytes[0];
+
+    // Le serveur annonce la version RakNet qu'il accepte : on la reprend.
+    if (id === PACKET.INCOMPATIBLE_PROTOCOL_VERSION && bytes.length >= 2 && this.waiting) {
+      this.protocolVersion = bytes[1];
+      this.sendRaw(this.request1());
+      return;
+    }
+
     if (isAckPacket(bytes)) {
       const records = decodeAcks(bytes);
       if (this.layer) {
@@ -569,6 +604,43 @@ export class RakNetClient {
       if (!this.waiting) return;
     }
     if (this.layer) this.layer.handleDatagram(bytes);
+  }
+
+  private onLayerPayload(payload: Uint8Array): void {
+    if (this.payloadWaiter) {
+      this.payloadWaiter(payload);
+      return;
+    }
+    this.onGamePacket(payload);
+  }
+
+  /** Comme `step`, mais pour un paquet encapsulé dans un datagramme fiable. */
+  private stepPayload<T>(expected: number, send: () => void, parse: (reader: ByteReader) => T): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.payloadWaiter = null;
+        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué ou serveur fermé)`));
+      }, this.timeoutMs);
+
+      this.payloadWaiter = (payload) => {
+        if (payload.length === 0 || payload[0] !== expected) return;
+        clearTimeout(timer);
+        this.payloadWaiter = null;
+        try {
+          resolve(parse(new ByteReader(payload.subarray(1))));
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+
+      try {
+        send();
+      } catch (error) {
+        clearTimeout(timer);
+        this.payloadWaiter = null;
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   private fail(reason: string): void {

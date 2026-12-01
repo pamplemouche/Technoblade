@@ -1,15 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BridgeClient, BridgeError, BridgeStatus } from '../api';
 import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
-import { BedrockServerInfo, parseEndpoint, pingBedrockServer } from '../bedrock/ping';
-import { RakNetClient } from '../bedrock/raknet';
-import { createUdpSocket } from '../bedrock/udp';
+import { BedrockClient, BedrockStatus, SpawnState } from '../bedrock/client';
+import { parseEndpoint } from '../bedrock/ping';
+import { randomUuid } from '../bedrock/uuid';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
 import { loadServerUrl, saveServerUrl } from '../storage';
 import { colors, radius, spacing } from '../theme';
+
+interface Session {
+  realm: string;
+  status: BedrockStatus;
+  detail?: string;
+  version: string;
+  spawn: SpawnState | null;
+  messages: string[];
+}
 
 const auth = new MicrosoftAuth();
 const realms = new RealmsClient();
@@ -29,7 +38,10 @@ export function AccountScreen() {
   const [bridge, setBridge] = useState<BridgeStatus | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [joinMessage, setJoinMessage] = useState<string | null>(null);
-  const [probe, setProbe] = useState<{ realm: string; info: BedrockServerInfo; mtu: number } | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [chatDraft, setChatDraft] = useState('');
+  const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
+  const sessionClient = useRef<BedrockClient | null>(null);
   const deadline = useRef(0);
   const polling = useRef(false);
 
@@ -151,36 +163,103 @@ export function AccountScreen() {
     }
   };
 
-  /** Ping RakNet envoyé par le téléphone : prouve que le Realm répond en UDP. */
-  const probeRealm = async (realm: Realm) => {
-    setProbe(null);
+  /**
+   * Ouvre une vraie session Bedrock depuis le téléphone (RakNet + login + AES).
+   * Hors ligne uniquement : les Realms exigent la chaîne Xbox, pas encore branchée.
+   */
+  const openSession = async (host: string, port: number, label: string, note?: string) => {
+    sessionClient.current?.close('session remplacée');
+    sessionClient.current = null;
     setRealmError(null);
     setJoinMessage(null);
+
+    const state: Session = { realm: label, status: 'connecting', detail: note, version: '', spawn: null, messages: [] };
+    const publish = () => setSession({ ...state, messages: [...state.messages] });
+
+    const client = new BedrockClient();
+    client.onStatus = (status: BedrockStatus, detail?: string) => {
+      state.status = status;
+      if (detail !== undefined) state.detail = detail;
+      publish();
+    };
+    client.onSpawn = (spawn: SpawnState) => {
+      state.spawn = spawn;
+      publish();
+    };
+    client.onChat = (message: string) => {
+      state.messages = [...state.messages.slice(-60), message];
+      publish();
+    };
+    client.onError = (failure: Error) => {
+      state.status = 'error';
+      state.detail = failure.message;
+      publish();
+    };
+    client.onDisconnect = (message: string) => {
+      state.status = 'closed';
+      state.detail = message;
+      publish();
+    };
+    sessionClient.current = client;
+    publish();
+
+    try {
+      await client.connect({
+        host,
+        port,
+        address: host,
+        profile: { name: 'LeBlade', uuid: randomUuid() },
+        deviceOS: Platform.OS === 'android' ? 1 : Platform.OS === 'ios' ? 2 : 7,
+      });
+      state.version = client.version;
+      publish();
+    } catch (failure) {
+      state.status = 'error';
+      state.detail = failure instanceof Error ? failure.message : 'connexion impossible';
+      publish();
+    }
+  };
+
+  const joinRealm = async (realm: Realm) => {
     try {
       const fresh = await accountStore.fresh();
       const address = await realms.joinAddress(fresh, realm);
       const endpoint = parseEndpoint(address);
-      const socket = createUdpSocket();
-      await socket.bind();
-      try {
-        const info = await pingBedrockServer(socket, endpoint.host, endpoint.port);
-        // Puis la connexion RakNet complète (MTU, guid, session fiable).
-        const client = new RakNetClient(socket, { mtu: 1400, timeoutMs: 4_000 });
-        const connection = await client.connect(endpoint.host, endpoint.port, info.remoteAddress);
-        setProbe({ realm: `${realm.name} (${address})`, info, mtu: connection.mtu });
-        client.close();
-      } finally {
-        socket.close();
-      }
+      await openSession(
+        endpoint.host,
+        endpoint.port,
+        realm.name,
+        'Session hors ligne : un Realm exige la chaîne Xbox, pas encore branchée.',
+      );
     } catch (failure) {
       setRealmError(
-        failure instanceof RealmsError || failure instanceof AuthError
-          ? failure.message
-          : failure instanceof Error
-            ? failure.message
-            : 'Realm injoignable en UDP',
+        failure instanceof RealmsError || failure instanceof AuthError ? failure.message : 'Realm injoignable',
       );
     }
+  };
+
+  const openManualServer = async () => {
+    const trimmed = serverDraft.trim();
+    const [host, rawPort] = trimmed.split(':');
+    const port = Number(rawPort ?? 19132);
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      setRealmError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
+      return;
+    }
+    await openSession(host, port, `${host}:${port}`);
+  };
+
+  const sendChat = () => {
+    const message = chatDraft.trim();
+    if (!message || !sessionClient.current) return;
+    sessionClient.current.sendChat(message);
+    setChatDraft('');
+  };
+
+  const leaveSession = () => {
+    sessionClient.current?.close('départ volontaire');
+    sessionClient.current = null;
+    setSession(null);
   };
 
   const applyBridge = async () => {
@@ -237,8 +316,8 @@ export function AccountScreen() {
               </Text>
             </View>
             <View style={styles.actions}>
-              <Pressable onPress={() => probeRealm(realm)} style={styles.probeButton}>
-                <Text style={styles.probeText}>Tester</Text>
+              <Pressable onPress={() => joinRealm(realm)} style={styles.probeButton}>
+                <Text style={styles.probeText}>Session</Text>
               </Pressable>
               <Pressable
                 onPress={() => playOnRealm(realm)}
@@ -250,18 +329,36 @@ export function AccountScreen() {
           </View>
         ))}
         <ErrorText>{realmError}</ErrorText>
-        {probe ? (
+        <View style={styles.serverRow}>
+          <Field label="Serveur Bedrock" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
+          <Button title="Se connecter" variant="secondary" onPress={openManualServer} />
+        </View>
+        {session ? (
           <View style={styles.probeBox}>
-            <Text style={styles.probeTitle}>Réponse UDP · {probe.realm}</Text>
+            <View style={styles.row}>
+              <Text style={styles.probeTitle}>Session · {session.realm}</Text>
+              <Badge
+                label={session.status}
+                tone={session.status === 'playing' ? 'success' : session.status === 'error' ? 'danger' : 'accent'}
+              />
+            </View>
             <Text style={styles.probeLine}>
-              {probe.info.motd} · {probe.info.version} (protocole {probe.info.protocolVersion}) ·{' '}
-              {probe.info.playersOnline}/{probe.info.playersMax}
+              {session.version ? `${session.version} · ` : ''}
+              {session.spawn
+                ? `en jeu (${session.spawn.gamemode}) à ${session.spawn.position.x.toFixed(1)} / ${session.spawn.position.y.toFixed(1)} / ${session.spawn.position.z.toFixed(1)}`
+                : 'hors du monde'}
             </Text>
-            <Text style={styles.probeLine}>RakNet connecté · MTU {probe.mtu}</Text>
-            <Text style={styles.probeHint}>
-              Handshake RakNet réussi depuis cet appareil. Reste à brancher le login Bedrock (chaîne
-              JWT, X25519, AES-256-GCM) sur cette session pour jouer sans pont.
-            </Text>
+            {session.detail ? <Text style={styles.probeHint}>{session.detail}</Text> : null}
+            {session.messages.length ? (
+              <Text style={styles.probeLine}>{session.messages.slice(-4).join('\n')}</Text>
+            ) : (
+              <Text style={styles.probeHint}>Aucun message reçu pour l’instant.</Text>
+            )}
+            <View style={styles.serverRow}>
+              <Field label="Parler au nom du Blade" value={chatDraft} onChangeText={setChatDraft} placeholder="gg" />
+              <Button title="Envoyer" variant="secondary" onPress={sendChat} />
+            </View>
+            <Button title="Quitter la session" variant="danger" onPress={leaveSession} />
           </View>
         ) : null}
         {joinMessage ? <Text style={styles.ok}>{joinMessage}</Text> : null}
@@ -273,8 +370,9 @@ export function AccountScreen() {
           <Badge label={bridge ? bridge.bot.state : 'hors ligne'} tone={bridge ? 'accent' : 'neutral'} />
         </View>
         <Body muted>
-          Bedrock passe par RakNet en UDP, que le téléphone n’expose pas : le pont (ordinateur sur le même
-          Wi-Fi, `swift run technoserver`) joint le Realm. L’app lui envoie l’identifiant du Realm.
+          Un Realm exige la chaîne Xbox signée par Microsoft : le pont (ordinateur sur le même Wi-Fi,
+          `swift run technoserver`) s’en charge. L’app lui envoie l’identifiant du Realm. Pour un
+          serveur Bedrock hors ligne, utilisez le champ ci-dessus : le téléphone s’y connecte seul.
         </Body>
         <View style={styles.inline}>
           <View style={{ flex: 1 }}>
@@ -354,6 +452,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   probeText: { color: colors.text, fontSize: 13 },
+  serverRow: { gap: spacing.sm },
   probeBox: {
     backgroundColor: colors.surfaceAlt,
     borderRadius: radius.sm,

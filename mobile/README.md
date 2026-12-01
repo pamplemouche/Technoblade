@@ -16,43 +16,51 @@ téléphone (mobile/)  ──socket TCP──▶  serveur Minecraft Java (le vô
 | Type de serveur | Compte | Qui se connecte |
 | --- | --- | --- |
 | Serveur **Java** (le vôtre) | aucun, login hors-ligne | l'application seule |
+| Serveur **Bedrock** hors ligne (`online-mode=false`) | aucun | l'application seule |
 | **Realm Bedrock** | Microsoft, connecté dans l'app | le pont `technoserver` sur le Wi-Fi |
 
 Onglet **Partie** : serveur Java en `online-mode=false`, le socket part du
 téléphone. Onglet **Realms** : connexion Microsoft par code d'appareil, liste des
 Realms Bedrock du compte, et « Jouer » qui envoie l'identifiant du Realm au pont.
 
-### Ce que le téléphone fait déjà tout seul
+### Le client Bedrock natif
 
-Le transport UDP est embarqué (`react-native-udp` + `src/bedrock/udp.native.ts`) et
-le paquet de découverte RakNet est implémenté (`src/bedrock/ping.ts`) : le bouton
-**Tester** d'un Realm résout son adresse via Realms, envoie un `Unconnected Ping`
-**depuis le téléphone** et affiche l'annonce du serveur (MOTD, version, protocole,
-joueurs). C'est la preuve que l'appareil parle bien UDP à un Realm.
+Le téléphone parle **Bedrock sans pont** vers un serveur hors ligne. Tout est en
+TypeScript, sans module natif : `react-native-udp` pour l'UDP, puis les couches
+du protocole, dans l'ordre où le serveur les attend.
 
-**La connexion RakNet est faite** (`src/bedrock/raknet.ts`) : négociation du MTU,
-`Connection Request` / `Accepted`, puis datagrammes fiables — numérotation,
-accusés ACK/NACK, renvoi sur perte, remise dans l'ordre, découpage des gros
-paquets. Le bouton *Tester* va jusqu'au bout : ping, puis connexion, et affiche le
-MTU négocié. Neuf tests la valident contre un faux serveur RakNet en UDP réel
-(`tests/raknet.test.ts`) : ordre des messages du handshake, magic et guid sur le
-fil, paquet dans les deux sens, fragmentation/recomposition, renvoi quand l'accusé
-se perd (sans doublon), remise dans l'ordre quand deux paquets arrivent à
-l'envers.
+| Fichier | Rôle |
+| --- | --- |
+| `src/bedrock/raknet.ts` | MTU, `Connection Request/Accepted`, datagrammes fiables (ACK/NACK, renvois, ordre, fragments) |
+| `src/bedrock/frame.ts` | compression zlib et cadre chiffré AES-CTR (compteur continu, jamais réinitialisé) |
+| `src/bedrock/crypto.ts` | paire P-384, signatures ES384, dérivation ECDH de la clé de session |
+| `src/bedrock/login.ts` | chaîne JWT (identité + peau), lecture du `server_to_client_handshake` |
+| `src/bedrock/codec.ts` | encodage des paquets via les schémas `minecraft-data` et l'interpréteur de `protodef` |
+| `src/bedrock/nbt.ts` | NBT Bedrock maison (varint et little-endian) — `prismarine-nbt` dépend de `zlib`, interdit en React Native |
+| `src/bedrock/client.ts` | la session : `network_settings` → `login` → chiffrement → `play_status` → `start_game` → chat |
 
-Ce qui reste pour jouer sans pont : le login Bedrock (chaîne JWT signée ES384,
-échange X25519, AES-256-GCM) et les paquets de jeu. Cette couche demande un vrai
-serveur Bedrock pour être validée ; elle n'est pas écrite, et l'app le dit au lieu
-de faire semblant.
+Dans l'onglet **Realms**, un champ `hôte:port` ouvre une session : les statuts
+défilent (`connecting`, `login_sent`, `encrypted`, `logged_in`, `playing`), les
+messages reçus s'affichent et on peut parler. Les Realms restent sur le pont :
+ils exigent la chaîne Xbox (jeton XSTS), que ce client hors ligne ne produit pas
+encore.
 
-### Pourquoi Bedrock passe par un pont
+La validation ne repose pas sur des suppositions : le login complet tourne
+contre un **serveur de référence** (`bedrock-protocol`, qui vérifie nos chaînes
+JWT, dérive les mêmes clés et déchiffre nos paquets), et le NBT est comparé
+octet par octet à `prismarine-nbt`. Ces deux comparaisons sont ignorées si les
+paquets de référence ne sont pas installés (`npm i -D bedrock-protocol
+prismarine-nbt`) — la CI reste verte sans eux.
 
-Un Realm Bedrock parle **RakNet en UDP**, plus une couche Bedrock chiffrée ; ni
-React Native ni Expo ne fournissent de socket UDP, et `bedrock-protocol` (le
-module qui sait le faire) est un module Node. Le téléphone garde donc ce qu'il
-fait le mieux — le compte Microsoft, la liste et le choix du Realm — et le pont
-`swift run technoserver` exécute la connexion RakNet sur l'ordinateur du même
-Wi-Fi. Détail du pont : [`../tools/bedrock-bridge.js`](../tools/bedrock-bridge.js).
+### Pourquoi les Realms passent encore par un pont
+
+Un Realm Bedrock exige une **chaîne Xbox** : jeton XSTS de l'utilisateur, signé
+et présenté au serveur, qui vérifie ensuite l'identité auprès de Microsoft. Ce
+client-ci est hors ligne (`online-mode=false`) et ne peut donc pas entrer dans un
+Realm. Le téléphone garde ce qu'il fait le mieux — le compte Microsoft, la liste
+et le choix du Realm — et le pont `swift run technoserver` exécute la connexion
+authentifiée sur l'ordinateur du même Wi-Fi. Détail du pont :
+[`../tools/bedrock-bridge.js`](../tools/bedrock-bridge.js).
 
 ## Démarrer
 
@@ -139,6 +147,15 @@ produisent des binaires installables — sans secret, sans compte développeur.
   MCPE, magic, guid, expiration) ;
 - **raknet** — handshake complet, datagrammes fiables, fragmentation, renvois et
   remise dans l'ordre, contre un faux serveur RakNet en UDP réel ;
+- **codec** — un `login` complet s'encode et se relit (chaîne JWT, champ
+  `encapsulated`), un message de discussion fait l'aller-retour ;
+- **nbt** — aller-retour des deux variantes, et octets identiques à
+  `prismarine-nbt` quand il est installé ;
+- **client Bedrock** — réponses aux packs de ressources, passage en jeu sur
+  `start_game`, entité signalée sur `player_spawn`, discussion, refus de login ;
+- **login Bedrock** — session réelle contre le serveur de référence :
+  `network_settings`, login chiffré, `play_status` puis discussion déchiffrée
+  par le serveur ;
 - **auth** — le flux Microsoft et les Realms Bedrock tournent contre un vrai
   serveur HTTP local : client public et scope, code d'appareil, attente, échange
   XBL puis XSTS (audience Bedrock vérifiée), code expiré, absence de profil Xbox,
@@ -155,7 +172,7 @@ mobile/
 │   └── silence.wav            boucle de silence pour le maintien en vie
 ├── src/
 │   ├── auth/                  Microsoft (code d'appareil), Realms Bedrock, jetons
-│   ├── bedrock/               UDP, RakNet (handshake, ACK, ordre, fragments)
+│   ├── bedrock/               UDP, RakNet, chiffrement, login, codec, NBT, client
 │   ├── brain/                 CharLM, BM25, esprit, répliques (port de Swift)
 │   ├── mc/                    protocole, client Java, agent autonome
 │   ├── device/                session locale, compte, socket natif, maintien en vie

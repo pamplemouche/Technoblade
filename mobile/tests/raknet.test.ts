@@ -38,15 +38,9 @@ async function connect(options: { mtu?: number; resendMs?: number } = {}) {
   return { server, client, connection };
 }
 
-/** Un datagramme de jeu : ni handshake, ni accusé (il commence par sa séquence). */
+/** Datagrammes de jeu : en-tête 0x80 (et non hors connexion ou accusé). */
 function gameDatagrams(server: FakeRakNetServer): Uint8Array[] {
-  const handshake: number[] = [
-    PACKET.OPEN_CONNECTION_REQUEST_1,
-    PACKET.OPEN_CONNECTION_REQUEST_2,
-    PACKET.CONNECTION_REQUEST,
-    PACKET.NEW_INCOMING_CONNECTION,
-  ];
-  return server.rawDatagrams.filter((packet) => !isAckPacket(packet) && !handshake.includes(packet[0]));
+  return server.rawDatagrams.filter((packet) => !isAckPacket(packet) && packet[0] !== PACKET.OPEN_CONNECTION_REQUEST_1 && packet[0] !== PACKET.OPEN_CONNECTION_REQUEST_2);
 }
 
 function wait(ms: number) {
@@ -76,13 +70,11 @@ describe('handshake RakNet', () => {
     const { server } = await connect();
     await until(() => server.connected);
 
-    const ids = server.rawDatagrams.map((packet) => packet[0]).filter((id) => id !== PACKET.ACK && id !== PACKET.NACK);
-    expect(ids).toEqual([
-      PACKET.OPEN_CONNECTION_REQUEST_1,
-      PACKET.OPEN_CONNECTION_REQUEST_2,
-      PACKET.CONNECTION_REQUEST,
-      PACKET.NEW_INCOMING_CONNECTION,
-    ]);
+    // Les deux premiers messages sont hors connexion (en clair), les deux
+    // suivants voyagent encapsulés dans des datagrammes fiables.
+    const offline = server.rawDatagrams.map((packet) => packet[0]).filter((id) => id === PACKET.OPEN_CONNECTION_REQUEST_1 || id === PACKET.OPEN_CONNECTION_REQUEST_2);
+    expect(offline).toEqual([PACKET.OPEN_CONNECTION_REQUEST_1, PACKET.OPEN_CONNECTION_REQUEST_2]);
+    expect(server.payloadIds.slice(0, 2)).toEqual([PACKET.CONNECTION_REQUEST, PACKET.NEW_INCOMING_CONNECTION]);
   });
 
   it('porte le magic RakNet et le guid du client dans la demande de connexion', async () => {
@@ -134,7 +126,7 @@ describe('datagrammes fiables', () => {
 
     // Les datagrammes portent bien le drapeau de fragmentation.
     const split = gameDatagrams(server).some((packet) => {
-      const reader = new ByteReader(packet.subarray(3));
+      const reader = new ByteReader(packet.subarray(4));
       return (reader.u8() & 0x10) !== 0;
     });
     expect(split).toBe(true);
@@ -175,6 +167,7 @@ describe('datagrammes fiables', () => {
     await until(() => server.gamePackets.length === 1);
     const datagram = gameDatagrams(server)[0];
     const reader = new ByteReader(datagram);
+    reader.u8(); // en-tête 0x80
     reader.u24le(); // séquence
     const frame = decodeFrame(reader);
     expect(frame.reliability).toBe(RELIABILITY.reliableOrdered);

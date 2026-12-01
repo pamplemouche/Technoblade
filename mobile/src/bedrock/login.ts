@@ -1,0 +1,138 @@
+/**
+ * Chaîne d'identité du login Bedrock.
+ *
+ * Le client présente deux jetons ES384 auto-signés par sa propre clé P-384 :
+ * un jeton d'identité (qui annonce la clé et le profil) et un jeton de données
+ * (skin, appareil, version). Le serveur les recoupe avec la clé annoncée, puis
+ * signe sa propre clé dans `server_to_client_handshake` pour l'échange ECDH.
+ */
+
+import skinData from '../../assets/bedrock/skin.json';
+import { KeyPair, base64Decode, deriveSessionKeys, signJwt, verifyJwtSignature } from './crypto';
+import { randomUuid } from './uuid';
+
+export interface Profile {
+  /** Pseudonyme affiché. */
+  name: string;
+  /** UUID du joueur, sans tirets si possible. */
+  uuid: string;
+  xuid?: string;
+}
+
+export interface LoginOptions {
+  profile: Profile;
+  keys: KeyPair;
+  /** Version du protocole Bedrock négociée avec le serveur. */
+  protocolVersion: number;
+  /** Version lisible (1.21.70, 1.26.60…), pour le jeton de données. */
+  version: string;
+  serverAddress: string;
+  deviceOS?: number;
+  language?: string;
+}
+
+const TITLE_ID = '89692877';
+
+/** Le format du lot d'identité a changé en 1.21.90 (`newLoginIdentityFields`). */
+export function usesNewIdentityFields(protocolVersion: number): boolean {
+  return protocolVersion >= 800;
+}
+
+export function buildIdentityChain(options: LoginOptions): string {
+  const { keys, profile } = options;
+  return signJwt(
+    {
+      extraData: {
+        displayName: profile.name,
+        identity: profile.uuid,
+        titleId: TITLE_ID,
+        XUID: profile.xuid ?? '0',
+      },
+      certificateAuthority: true,
+      identityPublicKey: keys.publicKeyDer,
+    },
+    keys.privateKey,
+    keys.publicKeyDer,
+    { issuer: 'self', expiresInSeconds: 3600, header: { alg: 'ES384', x5u: keys.publicKeyDer } },
+  );
+}
+
+export function buildUserChain(options: LoginOptions): string {
+  const { keys, profile } = options;
+  const payload: Record<string, unknown> = {
+    ...(skinData as Record<string, unknown>),
+    ClientRandomId: Date.now(),
+    CurrentInputMode: 1,
+    DefaultInputMode: 1,
+    DeviceId: randomUuid(),
+    DeviceModel: 'Technoblade Mobile',
+    DeviceOS: options.deviceOS ?? 7, // 7 = Windows : valeur neutre pour un client maison
+    GameVersion: options.version,
+    GuiScale: -1,
+    LanguageCode: options.language ?? 'fr_FR',
+    GraphicsMode: 1,
+    PlatformOfflineId: '',
+    PlatformOnlineId: '',
+    PlayFabId: randomUuid().replace(/-/g, '').slice(0, 16).toLowerCase(),
+    SelfSignedId: randomUuid(),
+    ServerAddress: options.serverAddress,
+    ThirdPartyName: profile.name,
+    ThirdPartyNameOnly: false,
+    UIProfile: 0,
+    IsEditorMode: false,
+    TrustedSkin: false,
+    OverrideSkin: false,
+    CompatibleWithClientSideChunkGen: false,
+  };
+  if (options.protocolVersion >= 2225) payload.MaxViewDistance = 0;
+  if (options.protocolVersion >= 2225) payload.MemoryTier = 0;
+  if (options.protocolVersion >= 2225) payload.PlatformType = 0;
+
+  return signJwt(payload, keys.privateKey, keys.publicKeyDer, {
+    noTimestamp: true,
+    header: { alg: 'ES384', x5u: keys.publicKeyDer },
+  });
+}
+
+export interface LoginPacket {
+  protocol_version: number;
+  tokens: { identity: string; client: string };
+}
+
+export function buildLoginPacket(options: LoginOptions): LoginPacket {
+  const identity = buildIdentityChain(options);
+  const client = buildUserChain(options);
+  const chain = [identity];
+
+  const encodedChain = usesNewIdentityFields(options.protocolVersion)
+    ? JSON.stringify({ Certificate: JSON.stringify({ chain }), AuthenticationType: 2, Token: '' })
+    : JSON.stringify({ chain });
+
+  return { protocol_version: options.protocolVersion, tokens: { identity: encodedChain, client } };
+}
+
+export interface ServerHandshake {
+  /** Clé publique du serveur (point P-384 non compressé). */
+  serverPublicKey: Uint8Array;
+  salt: Uint8Array;
+  /** Clés de session dérivées. */
+  secretKey: Uint8Array;
+  iv: Uint8Array;
+}
+
+/** Vérifie `server_to_client_handshake` et dérive la clé de session. */
+export function acceptServerHandshake(token: string, keys: KeyPair): ServerHandshake {
+  const decoded = verifyJwtSignature(token);
+  const saltText = decoded.payload.salt;
+  if (typeof saltText !== 'string' || saltText.length === 0) throw new Error('handshake serveur sans sel');
+  const salt = base64Decode(saltText);
+  const peerPublicKey = (() => {
+    const der = decoded.header.x5u as string;
+    const derBytes = base64Decode(der);
+    const raw = derBytes.subarray(derBytes.length - 97);
+    if (raw[0] !== 0x04) throw new Error('clé publique serveur invalide');
+    return Uint8Array.from(raw);
+  })();
+  const { secretKey, iv } = deriveSessionKeys(keys.privateKey, peerPublicKey, salt);
+  return { serverPublicKey: peerPublicKey, salt, secretKey, iv };
+}
