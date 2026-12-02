@@ -2,7 +2,8 @@
  * Ordres en français, tels qu'un joueur les écrirait dans le chat.
  *
  * Volontairement limité à ce que l'agent sait vraiment faire : couper du bois,
- * miner un minerai précis, aller dans une direction, venir, explorer, s'arrêter.
+ * miner un minerai précis, aller dans une direction, venir, explorer, grimper,
+ * s'arrêter.
  * Un ordre non reconnu renvoie `null` : l'agent répond alors qu'il n'a pas
  * compris, au lieu de partir au hasard.
  */
@@ -16,6 +17,7 @@ export type Order =
   | { kind: "come" }
   | { kind: "explore" }
   | { kind: "pvp"; cps: number }
+  | { kind: "climb" }
   | { kind: "stronghold" }
   | { kind: "map" }
   | { kind: "stop" };
@@ -67,6 +69,10 @@ export function parseOrder(text: string): Order | null {
     return { kind: "pvp", cps: Math.min(24, Math.max(1, cps)) };
   }
 
+  if (/\b(monte|monter|grimpe|grimper|escalade|escalader|echelle|echelles|echafaudage|echafaudages|vigne|vignes|liane|lianes)\b/.test(line)) {
+    return { kind: "climb" };
+  }
+
   if (/\b(coupe|couper|abats|abattre|buche|bucheron|tronc|troncs|arbre|arbres)\b/.test(line)) {
     return { kind: "wood" };
   }
@@ -116,6 +122,11 @@ export function orderAcknowledgement(order: Order, random: () => number = Math.r
       return pick([
         "Carte complète de la seed. Villages, forteresses, temples : tout y est.",
         "J'ouvre la carte de la seed. Moi, je sais où je vais. Enfin, le lien sait."
+      ]);
+    case "climb":
+      return pick([
+        "Échelle, liane ou échafaudage : si ça se grimpe, je monte.",
+        "Je monte. Si je tombe, c'était un test de gravité."
       ]);
     case "stop":
       return pick(["D'accord, je m'arrête. Je faisais semblant d'être occupé de toute façon.", "Stop. Je reste là, à ne rien faire, mon talent naturel."]);

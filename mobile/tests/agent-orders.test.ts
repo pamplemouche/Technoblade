@@ -45,6 +45,12 @@ describe('comprendre un ordre', () => {
     expect(parseOrder('attaque-le')).toEqual({ kind: 'pvp', cps: 20 });
   });
 
+  it('comprend une demande de grimper', () => {
+    expect(parseOrder('monte à l’échelle')).toEqual({ kind: 'climb' });
+    expect(parseOrder('grimpe sur l’échafaudage')).toEqual({ kind: 'climb' });
+    expect(parseOrder('escalade la liane')).toEqual({ kind: 'climb' });
+  });
+
   it('comprend une recherche de stronghold', () => {
     expect(parseOrder('cherche un stronghold')).toEqual({ kind: 'stronghold' });
     expect(parseOrder('ouvre chunkbase')).toEqual({ kind: 'stronghold' });

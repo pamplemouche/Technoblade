@@ -86,7 +86,9 @@ const NON_SOLID = new Set([
   'warped_roots',
   'nether_sprouts',
   'weeping_vines',
+  'weeping_vines_plant',
   'twisting_vines',
+  'twisting_vines_plant',
   'crimson_fungus',
   'warped_fungus',
   'cocoa',
@@ -97,10 +99,37 @@ const NON_SOLID = new Set([
   'snow',
 ]);
 
+/** Blocs qui se grimpent : échelles, lianes, échafaudages et leurs variantes. */
+export const CLIMBABLE_BLOCKS = [
+  'minecraft:ladder',
+  'minecraft:vine',
+  'minecraft:scaffolding',
+  'minecraft:twisting_vines',
+  'minecraft:twisting_vines_plant',
+  'minecraft:weeping_vines',
+  'minecraft:weeping_vines_plant',
+  'minecraft:cave_vines',
+  'minecraft:cave_vines_plant',
+] as const;
+
+const CLIMBABLE = new Set(CLIMBABLE_BLOCKS.map((name) => bareName(name)));
+
+/** `true` si le bloc se grimpe, `null` quand son nom est inconnu. */
+export function isClimbable(name: string | null): boolean | null {
+  if (!name) return null;
+  return CLIMBABLE.has(bareName(name));
+}
+
 /** Nom sans le préfixe de namespace (`minecraft:`). */
 export function bareName(name: string | null | undefined): string {
   if (!name) return '';
   return name.startsWith('minecraft:') ? name.slice('minecraft:'.length) : name;
+}
+
+/** Échafaudage : on le grimpe et on peut se tenir sur sa face supérieure. */
+export function isScaffolding(name: string | null): boolean | null {
+  if (!name) return null;
+  return bareName(name) === 'scaffolding';
 }
 
 /** `true`/`false`, ou `null` quand le bloc n'a pas encore de nom connu. */

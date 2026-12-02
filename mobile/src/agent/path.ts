@@ -12,6 +12,10 @@ import { Vec3 } from "./types";
 export interface PathWorld {
   /** `true`/`false` si le bloc est connu, `null` sinon. */
   solidAt(x: number, y: number, z: number): boolean | null;
+  /** Échelle, liane, échafaudage : le chemin peut monter/descendre à la verticale. */
+  climbableAt?(x: number, y: number, z: number): boolean | null;
+  /** Échafaudage : sa face supérieure peut porter le joueur. */
+  scaffoldAt?(x: number, y: number, z: number): boolean | null;
 }
 
 export interface PathOptions {
@@ -81,8 +85,12 @@ export function standable(world: PathWorld, position: Vec3): boolean | null {
   const ground = world.solidAt(position.x, position.y - 1, position.z);
   const feet = world.solidAt(position.x, position.y, position.z);
   const head = world.solidAt(position.x, position.y + 1, position.z);
-  if (ground === false || feet === true || head === true) return false;
-  if (ground === true && feet === false && head === false) return true;
+  const climb = world.climbableAt?.(position.x, position.y, position.z) === true;
+  const scaffold = world.scaffoldAt?.(position.x, position.y - 1, position.z) === true;
+  if (ground === false && !climb && !scaffold) return false;
+  if (feet === true || head === true) return false;
+  if (climb) return true;
+  if ((ground === true || scaffold) && feet === false && head === false) return true;
   return null;
 }
 
@@ -107,6 +115,17 @@ function neighbours(world: PathWorld, from: Node, maxFall: number): Array<{ posi
     if (world.solidAt(from.x, from.y + 2, from.z) !== true && standable(world, up) !== false) {
       result.push({ position: up, cost: 1.5 });
     }
+  }
+
+  // Échelle, liane, échafaudage : même colonne, verticalement.
+  const climbHere = world.climbableAt?.(from.x, from.y, from.z) === true;
+  const climbAbove = world.climbableAt?.(from.x, from.y + 1, from.z) === true;
+  const climbBelow = world.climbableAt?.(from.x, from.y - 1, from.z) === true;
+  if (climbHere || climbAbove || climbBelow) {
+    const up = { x: from.x, y: from.y + 1, z: from.z };
+    if (standable(world, up) !== false) result.push({ position: up, cost: 1.1 });
+    const down = { x: from.x, y: from.y - 1, z: from.z };
+    if (standable(world, down) !== false) result.push({ position: down, cost: 0.7 });
   }
   return result;
 }
