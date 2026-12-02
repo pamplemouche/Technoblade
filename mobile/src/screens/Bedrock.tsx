@@ -57,7 +57,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
   const [session, setSession] = useState<Session | null>(null);
   const [chatDraft, setChatDraft] = useState('');
   const [orderDraft, setOrderDraft] = useState('');
-  const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
+  const [serverDraft, setServerDraft] = useState('');
   const sessionClient = useRef<BedrockClient | null>(null);
   const sessionAgent = useRef<BedrockAgent | null>(null);
   const deadline = useRef(0);
@@ -130,7 +130,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       setRealmList(await realms.list(fresh));
     } catch (failure) {
       setRealmList(null);
-      setRealmError(failure instanceof RealmsError || failure instanceof AuthError ? failure.message : 'Realms indisponibles');
+      setRealmError(failure instanceof Error ? failure.message : 'Realms indisponibles');
     } finally {
       setLoadingRealms(false);
     }
@@ -187,6 +187,10 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     identity?: Identity,
     note?: string,
   ) => {
+    if (Platform.OS === 'web') {
+      setSessionError('Le navigateur ne peut pas ouvrir de socket UDP. Utilisez l’app iOS ou Android pour rejoindre un Realm ou un serveur Bedrock.');
+      return;
+    }
     sessionClient.current?.close('session remplacée');
     sessionClient.current = null;
     setSessionError(null);
@@ -272,7 +276,6 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       await client.connect({
         host,
         port,
-        address: host,
         profile: identity?.profile ?? { name: 'LeBlade', uuid: randomUuid() },
         keys: identity?.keys,
         chain: identity?.chain,
@@ -281,6 +284,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.version = client.version;
       publish();
     } catch (failure) {
+      client.close('connexion échouée');
       state.status = 'error';
       state.detail = failure instanceof Error ? failure.message : 'connexion impossible';
       publish();
@@ -290,13 +294,12 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
   const openManualServer = async () => {
     setServerError(null);
     const trimmed = serverDraft.trim();
-    const [host, rawPort] = trimmed.split(':');
-    const port = Number(rawPort ?? 19132);
-    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+    const endpoint = parseEndpoint(trimmed);
+    if (!trimmed || !endpoint.host || !Number.isInteger(endpoint.port) || endpoint.port <= 0 || endpoint.port > 65535) {
       setServerError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
       return;
     }
-    await openSession(host, port, `${host}:${port}`);
+    await openSession(endpoint.host, endpoint.port, `${endpoint.host}:${endpoint.port}`);
   };
 
   const sendChat = () => {
@@ -428,7 +431,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           Aucun compte Microsoft n'est nécessaire.
         </Body>
         <View style={styles.serverRow}>
-          <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
+          <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="192.168.1.20:19132" />
           <Button title="Se connecter" variant="secondary" onPress={openManualServer} />
         </View>
         <ErrorText>{serverError}</ErrorText>

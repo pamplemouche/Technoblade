@@ -3,7 +3,8 @@
  *
  * Porté de `Realms.swift`. L'API `pocket.realms.minecraft.net` exige l'en-tête
  * `client-version` (sans lui : 400) et un jeton XSTS pris avec l'audience
- * `https://pocket.realms.minecraft.net/`.
+ * `https://pocket.realms.minecraft.net/`. L'autorisation n'est pas un `Bearer`
+ * OAuth : c'est `XBL3.0 x=<user-hash>;<XSTS>`, avec le hash Xbox et non le XUID.
  */
 
 import { Account, DEFAULT_ENDPOINTS } from './microsoft';
@@ -42,10 +43,13 @@ export class RealmsClient {
   }
 
   private headers(account: Account): Record<string, string> {
+    if (!account.userHash || !account.xstsToken) {
+      throw new RealmsError('unauthorized', 'Jeton Realms incomplet : reconnectez le compte Microsoft.');
+    }
     return {
-      authorization: `Bearer ${account.xstsToken}`,
+      authorization: `XBL3.0 x=${account.userHash};${account.xstsToken}`,
       'client-version': this.clientVersion,
-      'user-agent': 'MCPE/Android',
+      'user-agent': 'MCPE/UWP',
       accept: 'application/json',
     };
   }
@@ -100,9 +104,8 @@ export class RealmsClient {
     }
 
     const response = await this.fetchImpl(`${this.baseUrl}/worlds/${encodeURIComponent(realm.id)}/join`, {
-      method: 'POST',
-      headers: { ...this.headers(account), 'content-type': 'application/json' },
-      body: '',
+      method: 'GET',
+      headers: this.headers(account),
     });
     const text = await response.text();
     if (response.status === 401) {
@@ -111,11 +114,18 @@ export class RealmsClient {
     if (!response.ok) {
       throw new RealmsError('address', `Adresse du Realm indisponible (${response.status}) : ${text.slice(0, 160)}`);
     }
-    let body: { address?: string; host?: string; port?: number };
+    let body: { address?: string; host?: string; port?: number; networkProtocol?: string };
     try {
       body = JSON.parse(text);
     } catch {
       throw new RealmsError('malformed', 'réponse de jointure illisible');
+    }
+    const protocol = body.networkProtocol ?? 'DEFAULT';
+    if (protocol !== 'DEFAULT') {
+      throw new RealmsError(
+        'address',
+        `Le Realm « ${realm.name} » utilise ${protocol} ; ce client ne sait se connecter qu’en RakNet (DEFAULT).`
+      );
     }
     if (body.address) return body.address;
     if (body.host) return body.port ? `${body.host}:${body.port}` : body.host;

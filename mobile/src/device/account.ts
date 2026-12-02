@@ -5,7 +5,7 @@
  * jeton de rafraîchissement avant de parler aux Realms, sans redemander de code.
  */
 
-import { Account, MicrosoftAuth } from '../auth/microsoft';
+import { Account, AuthError, MicrosoftAuth } from '../auth/microsoft';
 import { clearAccount, loadAccount, saveAccount } from '../auth/tokenStore';
 
 const STALE_MS = 10 * 60 * 60 * 1000;
@@ -66,8 +66,15 @@ export class AccountStore {
    */
   async fresh(): Promise<Account> {
     const account = this.account ?? (await this.load());
-    if (!account) throw new Error('compte Microsoft non connecté');
-    if (Date.now() - account.obtainedAt < STALE_MS || !account.refreshToken) return account;
+    if (!account) throw new AuthError('account', 'Compte Microsoft non connecté : reconnectez le compte.');
+    const stale = !account.obtainedAt || !account.xblToken || Date.now() - account.obtainedAt >= STALE_MS;
+    if (!stale) return account;
+    if (!account.refreshToken) {
+      if (!account.xblToken) {
+        throw new AuthError('account', 'Jeton Xbox Live absent : reconnectez le compte Microsoft.');
+      }
+      return account;
+    }
 
     const renewed = await this.auth.refresh(account.refreshToken);
     await this.connect(renewed);

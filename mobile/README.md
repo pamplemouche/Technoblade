@@ -29,7 +29,12 @@ la seed dans le navigateur.
    à saisir sur la page Microsoft. Aucun mot de passe ne passe par l'app.
 2. Bouton **Charger** : la liste des Realms du compte s'affiche.
 3. Bouton **Jouer** : l'app demande à Mojang une chaîne d'identité signée, puis
-   ouvre la session RakNet sur l'adresse donnée par l'API Realms.
+   ouvre la session RakNet sur l'adresse donnée par `GET /worlds/{id}/join`.
+   L'API Realms attend `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
+
+Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP : utilisez
+l'app iOS ou Android. Pour un serveur direct, vérifiez que c'est bien un serveur
+**Bedrock** (UDP, souvent 19132) et que le téléphone est sur le même réseau.
 
 Détail des jetons : `src/auth/microsoft.ts` (code d'appareil, Xbox Live, XSTS
 deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
@@ -100,7 +105,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-203 tests actifs et 4 ignorés.
+205 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -131,7 +136,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             203 tests actifs
+tests/             205 tests actifs
 ```
 
 ## Limites

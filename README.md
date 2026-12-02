@@ -43,7 +43,7 @@ répliques sont dans le binaire de l'application.
 cd mobile
 npm install
 npx expo start          # QR code pour Expo Go, ou simulateur
-npm test                # 203 tests actifs (4 ignorés)
+npm test                # 205 tests actifs (4 ignorés)
 npx tsc --noEmit
 ```
 
@@ -87,12 +87,16 @@ Quatre étapes, toutes dans le téléphone :
    des Realms, audience `https://multiplayer.minecraft.net/` pour le jeu.
 3. **Chaîne signée par Mojang** : `POST multiplayer.minecraft.net/authentication`
    avec l'en-tête `XBL3.0 x=<uhs>;<xsts>` et notre clé publique P-384.
-4. **RakNet + login** vers l'adresse donnée par `POST /worlds/{id}/join` : la
+4. **RakNet + login** vers l'adresse donnée par `GET /worlds/{id}/join` : la
    chaîne remplace le jeton auto-signé, le jeton de données reste signé par la
    clé présentée à l'étape 3.
 
 Un serveur **hors ligne** (`online-mode=false`) ne demande rien de tout ça : le
 champ **Serveur Bedrock** de l'écran Bedrock suffit.
+
+L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
+`XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,
+UDP n'existe pas : la session Bedrock demande l'app iOS ou Android.
 
 ## La base de connaissances
 

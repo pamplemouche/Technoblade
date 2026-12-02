@@ -117,6 +117,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - La chaîne Mojang porte la clé publique du client : générer la paire **avant**
   l'appel à `multiplayer.minecraft.net/authentication` et la passer au client
   (`BedrockClientOptions.keys`), sinon le serveur refuse le jeton de données.
+- API Realms : l'en-tête est `XBL3.0 x=<userHash>;<xstsToken>`, pas un `Bearer`
+  OAuth ; la jointure est `GET /worlds/{id}/join`. Un `Bearer` donne un 401.
+- UDP n'existe pas dans le navigateur : la session Bedrock exige iOS/Android.
 - Les jetons ne quittent pas l'appareil : `expo-secure-store`
   (`tokenStore.native.ts`), jamais AsyncStorage en clair.
 

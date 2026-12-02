@@ -76,6 +76,12 @@ export function decodePong(packet: Uint8Array): BedrockServerInfo | null {
   };
 }
 
+/** Une adresse IPv4 littérale : RakNet refuse les noms d'hôte dans ses en-têtes. */
+export function isIpv4Literal(host: string): boolean {
+  const octets = host.split('.');
+  return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+}
+
 /** « hôte:port » (ou « hôte » seul) → couple utilisable par le socket. */
 export function parseEndpoint(address: string, defaultPort = 19132): { host: string; port: number } {
   const trimmed = address.trim();

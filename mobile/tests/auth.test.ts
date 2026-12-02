@@ -247,7 +247,7 @@ describe('RealmsClient — Realms Bedrock', () => {
       { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 2, maxPlayers: 10, address: undefined },
       { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10, address: undefined },
     ]);
-    expect(calls[0].headers.authorization).toBe('Bearer xsts-token');
+    expect(calls[0].headers.authorization).toBe('XBL3.0 x=user-hash;xsts-token');
     expect(calls[0].headers['client-version']).toBe('1.21.1');
   });
 
@@ -266,7 +266,26 @@ describe('RealmsClient — Realms Bedrock', () => {
     });
 
     expect(address).toBe('51.79.1.2:19132');
-    expect(calls[0].method).toBe('POST');
+    expect(calls[0].method).toBe('GET');
+  });
+
+  it('refuse un Realm servi en NetherNet, que RakNet ne sait pas joindre', async () => {
+    const { base } = await serve((call) =>
+      call.path === '/realms/worlds/1234/join'
+        ? { status: 200, body: { address: '00000000-0000-4000-8000-000000000000', networkProtocol: 'NETHERNET' } }
+        : undefined,
+    );
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    await expect(
+      client.joinAddress(ACCOUNT, {
+        id: '1234',
+        name: 'Ferme du Blade',
+        state: 'OPEN',
+        playerCount: 0,
+        maxPlayers: 10,
+      }),
+    ).rejects.toThrow(/NETHERNET/);
   });
 
   it('refuse de demander l’adresse d’un Realm fermé', async () => {

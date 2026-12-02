@@ -23,7 +23,7 @@ import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
 import { RakNetClient } from './raknet';
 import { UdpSocket, createUdpSocket } from './udp';
-import { pingBedrockServer } from './ping';
+import { isIpv4Literal, pingBedrockServer } from './ping';
 import { BedrockWorld, WorldEntity, distanceTo } from './world';
 import { bareName } from './blocks';
 import { CombatController, CombatStats, CombatTarget } from './combat';
@@ -163,9 +163,11 @@ export class BedrockClient {
     let protocolVersion = options.protocolVersion ?? 0;
     let version = options.version ?? '';
 
-    if (!address || !protocolVersion) {
+    if (!address || !isIpv4Literal(address) || !protocolVersion) {
       const info = await pingBedrockServer(socket, options.host, options.port);
-      address = address ?? info.remoteAddress;
+      // RakNet écrit l'adresse dans ses en-têtes : il lui faut l'IPv4 du pong,
+      // pas le nom d'hôte saisi par le joueur.
+      if (!address || !isIpv4Literal(address)) address = info.remoteAddress;
       protocolVersion = protocolVersion || info.protocolVersion;
       version = version || info.version;
     }
