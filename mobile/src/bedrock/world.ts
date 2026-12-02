@@ -12,7 +12,7 @@
  */
 
 import { Vec3 } from "../agent/types";
-import { isSolid } from "./blocks";
+import { bareName, isLiquid, isSolid } from "./blocks";
 import { ChunkColumn, SECTION_VOLUME, blockIndex, decodeChunk, sectionBlock } from "./chunk";
 
 export interface WorldEntity {
@@ -20,6 +20,13 @@ export interface WorldEntity {
   kind: "player" | "mob";
   name: string;
   position: Vec3;
+  /** Dernière position reçue, pour dater la présence d'un joueur dans le HUD. */
+  lastSeen?: number;
+}
+
+export interface CobwebSpot {
+  position: Vec3;
+  name: string;
 }
 
 const HOSTILE = [
@@ -54,6 +61,7 @@ export interface InventorySlot {
   networkId: number;
   count: number;
   name: string | null;
+  metadata?: number;
 }
 
 export const blockKey = (position: Vec3): string => `${position.x},${position.y},${position.z}`;
@@ -63,15 +71,21 @@ export class BedrockWorld {
   yaw = 0;
   pitch = 0;
   health = 20;
-  /** Bedrock ne transmet pas la satiété : elle reste inconnue, donc pleine. */
+  /** Pleine avant `client_movement_prediction_sync`, qui porte la vraie faim. */
   food = 20;
   selfId: bigint | null = null;
+  /** Seed du monde, reçue dans `start_game` : structures et Chunkbase. */
+  seed: bigint | null = null;
   /** Blocs annoncés un par un par le serveur : ils priment sur les chunks. */
   readonly blocks = new Map<string, number>();
   /** Colonnes de terrain décodées, par clé « chunkX,chunkZ ». */
   readonly chunks = new Map<string, ChunkColumn>();
   readonly entities = new Map<string, WorldEntity>();
   readonly hotbar: (InventorySlot | null)[] = [null, null, null, null, null, null, null, null, null];
+  /** Inventaire principal (hors barre rapide), pour compter les flèches. */
+  readonly inventory: (InventorySlot | null)[] = Array.from({ length: 27 }, () => null);
+  /** Main secondaire : un bouclier peut y être rangé par le joueur. */
+  offhand: InventorySlot | null = null;
   selectedSlot = 0;
   private readonly itemNames = new Map<number, string>();
   private readonly idsByName = new Map<string, number>();
@@ -85,21 +99,36 @@ export class BedrockWorld {
         this.selfId = toBigInt(params.runtime_entity_id);
         if (params.player_position) this.position = copy(params.player_position);
         if (typeof params.player_gamemode !== "undefined") this.health = 20;
+        if (params.seed !== undefined && params.seed !== null) this.seed = toBigInt(params.seed);
         this.registerItems(params.itemstates);
         return;
       case "set_health":
         this.health = Number(params.health);
+        return;
+      case "client_movement_prediction_sync":
+        // Ce paquet porte la santé et la faim réelles ; sans lui, la faim
+        // resterait à 20 et le HUD mentirait.
+        if (params.health !== undefined) this.health = Number(params.health);
+        if (params.hunger !== undefined) this.food = Number(params.hunger);
         return;
       case "move_player":
         if (this.isSelf(params.runtime_id)) {
           if (params.mode !== "rotation") this.position = copy(params.position);
           this.pitch = Number(params.pitch ?? this.pitch);
           this.yaw = Number(params.yaw ?? this.yaw);
+        } else {
+          // Les autres joueurs sont des cibles PvP : leur position doit suivre.
+          const entity = this.entities.get(String(toBigInt(params.runtime_id)));
+          if (entity && params.mode !== "rotation") {
+            entity.position = copy(params.position);
+            entity.lastSeen = Date.now();
+          }
         }
         return;
       case "respawn":
         this.position = copy(params.position);
         this.health = 20;
+        this.food = 20;
         return;
       case "update_block":
         this.setBlock(params.position, Number(params.block_runtime_id));
@@ -112,15 +141,17 @@ export class BedrockWorld {
           runtimeId: toBigInt(params.runtime_id),
           kind: "player",
           name: String(params.username ?? "joueur"),
-          position: copy(params.position)
+          position: copy(params.position),
+          lastSeen: Date.now()
         });
         return;
       case "add_entity":
         this.entities.set(String(toBigInt(params.runtime_id)), {
           runtimeId: toBigInt(params.runtime_id),
           kind: "mob",
-          name: String(params.entity_type ?? "mob"),
-          position: copy(params.position)
+          name: bareName(String(params.entity_type ?? "mob")),
+          position: copy(params.position),
+          lastSeen: Date.now()
         });
         return;
       case "move_entity_delta": {
@@ -131,6 +162,7 @@ export class BedrockWorld {
           y: entity.position.y + Number(params.y ?? 0),
           z: entity.position.z + Number(params.z ?? 0)
         };
+        entity.lastSeen = Date.now();
         return;
       }
       case "remove_entity":
@@ -142,9 +174,13 @@ export class BedrockWorld {
       case "item_registry":
         this.registerItems(params.itemstates);
         return;
-      case "inventory_slot":
-        if (Number(params.slot) < this.hotbar.length) this.hotbar[Number(params.slot)] = this.slot(params.item);
+      case "inventory_slot": {
+        const slot = Number(params.slot);
+        if (slot >= 0 && slot < this.hotbar.length) this.hotbar[slot] = this.slot(params.item);
+        else if (slot >= 9 && slot < 36) this.inventory[slot - 9] = this.slot(params.item);
+        else if (slot === 40) this.offhand = this.slot(params.item);
         return;
+      }
       case "player_hotbar":
         this.selectedSlot = Number(params.selected_slot ?? 0);
         return;
@@ -269,10 +305,173 @@ export class BedrockWorld {
     return best;
   }
 
+  /** Entité connue par son identifiant runtime, ou `null`. */
+  entity(id: bigint): WorldEntity | null {
+    return this.entities.get(String(id)) ?? null;
+  }
+
+  /** Joueur le plus proche (hors soi-même), dans `range`, sinon `null`. */
+  nearestPlayer(range: number, from: Vec3 = this.position): WorldEntity | null {
+    let best: WorldEntity | null = null;
+    let bestDistance = range;
+    for (const entity of this.entities.values()) {
+      if (entity.kind !== "player") continue;
+      if (this.selfId !== null && entity.runtimeId === this.selfId) continue;
+      const distance = distanceTo(from, entity.position);
+      if (distance < bestDistance) {
+        best = entity;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  /** Tous les autres joueurs connus, du plus proche au plus loin. */
+  players(from: Vec3 = this.position): (WorldEntity & { distance: number })[] {
+    const players: (WorldEntity & { distance: number })[] = [];
+    for (const entity of this.entities.values()) {
+      if (entity.kind !== "player") continue;
+      if (this.selfId !== null && entity.runtimeId === this.selfId) continue;
+      players.push({ ...entity, distance: distanceTo(from, entity.position) });
+    }
+    return players.sort((a, b) => a.distance - b.distance);
+  }
+
+  /** `true` si le bloc connu est de l'eau ou de la lave. */
+  liquidAt(x: number, y: number, z: number): boolean {
+    return isLiquid(this.blockNameAt(x, y, z));
+  }
+
+  /** Toile d'araignée aux pieds ou dans la tête, `null` sinon. */
+  cobwebAt(position: Vec3 = this.position): CobwebSpot | null {
+    const x = Math.floor(position.x);
+    const z = Math.floor(position.z);
+    const feet = Math.floor(position.y);
+    for (const y of [feet, feet + 1]) {
+      const name = this.blockNameAt(x, y, z);
+      if (name && isCobweb(name)) return { position: { x, y, z }, name };
+    }
+    return null;
+  }
+
+  /**
+   * Seed sous forme de texte pour Chunkbase, ou `null` avant `start_game`.
+   * Le paquet la porte en `lu64` (non signé) alors que la seed du jeu est un
+   * `long` signé : on rétablit le complément à deux, sinon une seed négative
+   * arrive chez Chunkbase comme un nombre positif différent.
+   */
+  get seedText(): string | null {
+    if (this.seed === null) return null;
+    const unsigned = ((this.seed % (1n << 64n)) + (1n << 64n)) % (1n << 64n);
+    const signed = unsigned >= 1n << 63n ? unsigned - (1n << 64n) : unsigned;
+    return signed.toString();
+  }
+
+  /**
+   * Meilleure arme de mêlée de la barre rapide (indice), ou -1.
+   * L'épée passe avant la hache : en Bedrock, sans cooldown, c'est le DPS qui
+   * compte, et la hache ne sert qu'à casser un bouclier.
+   */
+  bestWeaponSlot(): number {
+    const scores: Record<string, number> = {
+      netherite_sword: 100,
+      diamond_sword: 95,
+      iron_sword: 90,
+      stone_sword: 85,
+      golden_sword: 80,
+      wooden_sword: 75,
+      trident: 70,
+      mace: 68,
+      netherite_axe: 60,
+      diamond_axe: 58,
+      iron_axe: 56,
+      stone_axe: 54,
+      golden_axe: 52,
+      wooden_axe: 50
+    };
+    let best = -1;
+    let bestScore = -1;
+    for (let index = 0; index < this.hotbar.length; index += 1) {
+      const slot = this.hotbar[index];
+      if (!slot || slot.count <= 0 || !slot.name) continue;
+      const score = scores[bareName(slot.name)] ?? -1;
+      if (score > bestScore) {
+        best = index;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  /** Meilleur aliment de la barre rapide (pomme dorée d'abord), sinon -1. */
+  bestFoodSlot(): number {
+    const scores: Record<string, number> = {
+      enchanted_golden_apple: 100,
+      golden_apple: 90,
+      cooked_beef: 20,
+      cooked_porkchop: 19,
+      cooked_mutton: 18,
+      cooked_chicken: 17,
+      cooked_rabbit: 16,
+      cooked_salmon: 15,
+      cooked_cod: 14,
+      bread: 13,
+      baked_potato: 12,
+      carrot: 11,
+      apple: 10
+    };
+    let best = -1;
+    let bestScore = -1;
+    for (let index = 0; index < this.hotbar.length; index += 1) {
+      const slot = this.hotbar[index];
+      if (!slot || slot.count <= 0 || !isFood(slot.name)) continue;
+      const score = scores[bareName(slot.name ?? "")] ?? 5;
+      if (score > bestScore) {
+        best = index;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   /** Emplacement de la barre rapide qui contient de la nourriture, sinon -1. */
   foodSlot(): number {
     const food = this.hotbar.findIndex((slot) => slot && slot.count > 0 && isFood(slot.name));
     return food;
+  }
+
+  /** Premier emplacement de la barre rapide dont le nom est dans `names`. */
+  bestItemSlot(names: readonly string[]): number {
+    const wanted = new Set(names.map((name) => bareName(name)));
+    return this.hotbar.findIndex(
+      (slot) => slot !== null && slot.count > 0 && wanted.has(bareName(slot.name))
+    );
+  }
+
+  /** Nombre total d'un objet dans la barre rapide, l'inventaire et la main secondaire. */
+  itemCount(name: string): number {
+    const wanted = bareName(name);
+    let count = 0;
+    for (const slot of [...this.hotbar, ...this.inventory, this.offhand]) {
+      if (slot && slot.count > 0 && bareName(slot.name) === wanted) count += slot.count;
+    }
+    return count;
+  }
+
+  bestShieldSlot(): number {
+    return this.bestItemSlot(["shield"]);
+  }
+
+  bestBowSlot(): number {
+    return this.bestItemSlot(["bow", "crossbow"]);
+  }
+
+  bestPotionSlot(): number {
+    return this.bestItemSlot(["potion", "splash_potion", "lingering_potion"]);
+  }
+
+  bestWaterBucketSlot(): number {
+    return this.bestItemSlot(["water_bucket"]);
   }
 
   selectedItem(): InventorySlot | null {
@@ -284,12 +483,21 @@ export class BedrockWorld {
     for (let index = 0; index < this.hotbar.length; index += 1) {
       this.hotbar[index] = this.slot(stacks[index]);
     }
+    for (let index = 0; index < this.inventory.length; index += 1) {
+      this.inventory[index] = this.slot(stacks[index + 9]);
+    }
+    if (stacks.length > 40) this.offhand = this.slot(stacks[40]);
   }
 
   private slot(item: any): InventorySlot | null {
     if (!item || !item.network_id || Number(item.network_id) === 0) return null;
     const networkId = Number(item.network_id);
-    return { networkId, count: Number(item.count ?? 0), name: this.itemNames.get(networkId) ?? null };
+    return {
+      networkId,
+      count: Number(item.count ?? 0),
+      name: this.itemNames.get(networkId) ?? null,
+      metadata: Number(item.metadata ?? 0)
+    };
   }
 
   private registerItems(states: any): void {
@@ -384,6 +592,7 @@ const FOODS = [
   "cooked_salmon",
   "cookie",
   "dried_kelp",
+  "enchanted_golden_apple",
   "golden_apple",
   "golden_carrot",
   "honey_bottle",
@@ -407,4 +616,10 @@ export function isFood(name: string | null): boolean {
   if (!name) return false;
   const bare = name.replace(/^minecraft:/, "");
   return FOODS.includes(bare);
+}
+
+/** La toile s'appelle `cobweb` côté Java et `web` côté Bedrock. */
+export function isCobweb(name: string | null): boolean {
+  const bare = bareName(name);
+  return bare === "cobweb" || bare === "web";
 }

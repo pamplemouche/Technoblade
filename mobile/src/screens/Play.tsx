@@ -52,7 +52,7 @@ export function PlayScreen({ session, snapshot }: { session: LocalSession; snaps
         </View>
         <Body muted>
           Ce bot tourne sur cet appareil, avec son propre identifiant. Le socket va directement à
-          votre serveur Minecraft Java. Pour un Realm Bedrock, passez par l’onglet Realms.
+          votre serveur Minecraft Java. Pour un Realm Bedrock, passez par l’onglet Bedrock.
         </Body>
 
         <View style={styles.inline}>

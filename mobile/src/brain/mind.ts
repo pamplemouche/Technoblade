@@ -53,7 +53,9 @@ export class Mind {
       return { text: dialogueReply(intent, () => this.generator.unit()), source: "dialogue", citations: [] };
     }
 
-    const hits = this.knowledge.search(cleaned, 8);
+    // Assez large pour que la fiche au titre exact (« Piston ») reste visible
+    // derrière ses variantes (« Piston collant »), même sur un gros wiki.
+    const hits = this.knowledge.search(cleaned, 32);
     const best = hits[0];
     if (best && best.score >= this.knowledgeThreshold && sharesContent(best.chunk, cleaned)) {
       // Une fiche dont le titre est *exactement* ce qui est demandé bat une fiche
@@ -66,7 +68,26 @@ export class Mind {
           title.size > 0 && [...title].every((token) => terms.has(token)) && sharesContent(hit.chunk, cleaned)
         );
       });
-      const chosen = exact && exact.score >= best.score * 0.7 ? exact : best;
+      let chosen = exact && exact.score >= best.score * 0.4 ? exact : best;
+      if (chosen === exact && exact) {
+        // « Fer » ne doit pas battre « Ferme à fer » : une variante dont le
+        // titre ajoute un mot de la question est plus précise que le titre nu.
+        const exactTitle = new Set(tokenize(exact.chunk.title));
+        const variant = hits.find((hit) => {
+          const title = new Set(tokenize(hit.chunk.title));
+          if (title.size <= exactTitle.size) return false;
+          const coversExact = [...exactTitle].every((token) =>
+            [...title].some((candidate) => sharesRoot(candidate, token) || (token.length <= 3 && candidate.startsWith(token)))
+          );
+          if (!coversExact) return false;
+          return [...title].some(
+            (token) =>
+              [...terms].some((term) => sharesRoot(token, term)) &&
+              ![...exactTitle].some((candidate) => sharesRoot(candidate, token))
+          );
+        });
+        if (variant && variant.score >= this.knowledgeThreshold) chosen = variant;
+      }
       const sentence = bestSentence(chosen.chunk.text, cleaned, this.knowledge, maxCharacters);
       const citations = [...new Set([chosen.chunk.title, best.chunk.title])].slice(0, 2);
       return {
@@ -95,8 +116,14 @@ function sharesRoot(a: string, b: string): boolean {
 export function sharesContent(chunk: Chunk, query: string): boolean {
   const terms = tokenize(query);
   if (terms.length === 0) return false;
-  const vocabulary = [...new Set([...tokenize(chunk.title), ...tokenize(chunk.text)])];
-  return terms.some((term) => vocabulary.some((candidate) => sharesRoot(candidate, term)));
+  const roleTerms = [...new Set(tokenize(chunk.title))];
+  const vocabulary = [...new Set([...roleTerms, ...tokenize(chunk.text)])];
+  const shared = terms.filter((term) => vocabulary.some((candidate) => sharesRoot(candidate, term)));
+  // Un seul mot partagé ne suffit que s'il est dans le titre : sinon une fiche
+  // générale (« Minecraft » contient « française ») répond à une question hors
+  // sujet. Deux mots communs restent une preuve suffisante.
+  if (shared.length >= 2) return true;
+  return shared.length === 1 && roleTerms.some((candidate) => sharesRoot(candidate, shared[0]));
 }
 
 /** Densité : les termes rares de la question, ramenés à la longueur de la phrase. */

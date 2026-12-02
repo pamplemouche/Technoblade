@@ -12,7 +12,7 @@ export interface Vec3 {
   z: number;
 }
 
-export type AgentAction = "gatherWood" | "mineOre" | "explore" | "eat" | "goHome" | "fight" | "wait";
+export type AgentAction = "gatherWood" | "mineOre" | "explore" | "eat" | "goHome" | "fight" | "pvp" | "wait";
 
 export type AgentLogKind = "action" | "chat" | "info" | "error";
 
@@ -49,4 +49,17 @@ export interface AgentPort {
   /** Joueur le plus proche, si le client le voit. */
   nearestPlayer?(): Vec3 | null;
   stopMoving?(): void;
+  /** Démarre un duel PvP contre le joueur le plus proche (Bedrock). */
+  startPvp?(cps?: number): boolean;
+  /** Démarre un combat contre un joueur ou un monstre (Bedrock). */
+  startCombat?(kind: "player" | "mob", cps?: number): boolean;
+  stopPvp?(): void;
+  /** `true` tant que le contrôleur de combat tourne. */
+  pvpActive?(): boolean;
+  /** Estimation du stronghold le plus proche + lien Chunkbase. */
+  stronghold?(): { position: Vec3; distance: number; url: string | null } | null;
+  /** Lien Chunkbase pour la seed courante, ou `null` sans seed. */
+  chunkbaseUrl?(): string | null;
+  /** Carte complète de la seed (villages, forteresses…), ou `null`. */
+  chunkbaseMapUrl?(): string | null;
 }

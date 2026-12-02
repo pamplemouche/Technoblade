@@ -2,8 +2,8 @@
  * Agent autonome sur Bedrock : le même cerveau que l'onglet « Jouer », branché
  * sur le client Bedrock (Realms et serveurs officiels).
  *
- * Différence assumée avec Java Edition : Bedrock ne transmet pas la satiété,
- * donc l'agent mange à intervalle régulier au lieu d'attendre d'avoir faim.
+ * La faim Bedrock arrive dans `client_movement_prediction_sync` ; si un serveur
+ * ne l'envoie pas, le garde-fou périodique de la politique évite la famine.
  */
 
 import { AgentEvent, AgentRunner } from "../agent/runner";
@@ -112,6 +112,34 @@ export class BedrockPort implements AgentPort {
 
   stopMoving(): void {
     this.client.stopMoving();
+  }
+
+  startPvp(cps?: number): boolean {
+    return this.client.startPvp(cps);
+  }
+
+  startCombat(kind: "player" | "mob", cps?: number): boolean {
+    return this.client.startCombat(kind, cps);
+  }
+
+  stopPvp(): void {
+    this.client.stopPvp();
+  }
+
+  pvpActive(): boolean {
+    return this.client.pvpActive;
+  }
+
+  stronghold(): { position: Vec3; distance: number; url: string | null } | null {
+    return this.client.strongholdInfo();
+  }
+
+  chunkbaseUrl(): string | null {
+    return this.client.chunkbaseUrl();
+  }
+
+  chunkbaseMapUrl(): string | null {
+    return this.client.chunkbaseMapUrl();
   }
 
   subscribe(handler: (event: AgentEvent) => void): () => void {

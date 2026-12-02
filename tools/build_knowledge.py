@@ -63,6 +63,26 @@ TOPICS = [
     "Lit de camp", "Boussole", "Carte", "Horloge", "Fusée de détresse",
     "Netherite", "Débris antiques", "Minerai de diamant", "Pioche en diamant",
     "Épée en netherite", "Armure en netherite", "Totem d'immortalité",
+    # PvP Bedrock : le wiki français a deux tutoriels complets, plus les pages
+    # de mécaniques utiles au combat et à la recherche de strongholds.
+    "Tutoriel:PvP", "Tutoriel:Combat", "Bouclier", "Recul", "Dégâts",
+    "Coordonnées", "Graine du monde", "Fort", "Pomme dorée",
+    "Perle de l'Ender", "Oeil de l'Ender", "Trident", "Arbalète",
+    "Combat", "PvP",
+    # Équipement et consommables qui changent un duel Bedrock.
+    "Épée en diamant", "Épée en netherite", "Hache en netherite",
+    "Armure en diamant", "Armure en netherite", "Pomme dorée enchantée",
+    "Totem d'immortalité", "Potion de soin", "Potion de force",
+    "Potion de vitesse", "Potion de résistance", "Potion de saut",
+    "Potion de régénération", "Table de forge", "Lingot de netherite",
+    "Feux d'artifice",
+    # Culture générale : le vocabulaire que le joueur emploie sans le définir.
+    "Minecraft", "Bedrock Edition", "Java Edition", "Commande", "Bloc",
+    "Objet", "Créature", "Structure", "Minerai", "Fabrication", "Recette",
+    "Durabilité", "Stronghold", "Donjon", "Ancienne cité",
+    "Bastion de piglins", "Portail ruiné", "Manoir", "Poste de pillage",
+    "Temple du désert", "Temple de la jungle", "Épave", "Ruine sous-marine",
+    "Chunk", "Seed",
 ]
 
 CHUNK_SIZE = 700
@@ -202,8 +222,8 @@ def do_selftest() -> None:
     for required in ("Diamant", "Piston", "Realm"):
         assert required in joined, f"fiche manquante : {required}"
     print(
-        f"auto-test OK : {len(curated)} fiches vérifiées + {len(fetched)} récupérées "
-        f"= {len(existing)} fiches, découpage conforme"
+        f"auto-test OK : {len(curated)} fiches curatées, {len(fetched)} récupérées, "
+        f"{len(existing)} après fusion, découpage conforme"
     )
 
 

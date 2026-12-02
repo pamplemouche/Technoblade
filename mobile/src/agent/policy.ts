@@ -36,7 +36,8 @@ type Goal =
   | { kind: "mine"; label: string; blocks: string[]; left: number }
   | { kind: "go"; target: Vec3 }
   | { kind: "come" }
-  | { kind: "explore"; target: Vec3 | null; left: number };
+  | { kind: "explore"; target: Vec3 | null; left: number }
+  | { kind: "pvp"; cps: number };
 
 export class BotPolicy {
   private readonly port: AgentPort;
@@ -49,6 +50,8 @@ export class BotPolicy {
   private misses = 0;
   private stuck = 0;
   private lastPosition: Vec3 | null = null;
+  /** Combat défensif contre un monstre : l'objectif de travail est conservé. */
+  private defending = false;
 
   constructor(port: AgentPort, options: BotPolicyOptions = {}) {
     this.port = port;
@@ -69,6 +72,48 @@ export class BotPolicy {
   decide(): AgentLogEntry[] {
     if (!this.port.joined) return [];
 
+    // Le duel est piloté à 20 Hz par le contrôleur de combat : la politique
+    // surveille seulement la vie et la fin de la cible.
+    if (this.goal?.kind === "pvp") {
+      if (this.port.health < 5) {
+        this.port.stopPvp?.();
+        this.goal = null;
+        this.lastAction = "goHome";
+        return [
+          this.entry("action", "vie basse : j'arrête le duel et je recule"),
+          this.entry("chat", voiceLine("defeat", this.random))
+        ];
+      }
+      if (this.port.pvpActive && !this.port.pvpActive()) {
+        this.goal = null;
+        this.lastAction = "wait";
+        return [this.entry("info", "le duel est terminé")];
+      }
+      this.lastAction = "pvp";
+      return [];
+    }
+
+    // Combat défensif : on garde l'objectif de travail pour reprendre après.
+    if (this.defending) {
+      if (this.port.health < 5) {
+        this.port.stopPvp?.();
+        this.defending = false;
+        this.goal = null;
+        this.lastAction = "goHome";
+        return [
+          this.entry("action", "vie basse : j'arrête le combat et je recule"),
+          this.entry("chat", voiceLine("defeat", this.random))
+        ];
+      }
+      if (this.port.pvpActive && !this.port.pvpActive()) {
+        this.defending = false;
+        this.lastAction = "wait";
+        return [this.entry("info", "le combat est terminé")];
+      }
+      this.lastAction = "fight";
+      return [];
+    }
+
     if (this.port.health < 5) {
       this.lastAction = "goHome";
       return [
@@ -80,9 +125,11 @@ export class BotPolicy {
     const hostile = this.port.nearestHostile?.(HOSTILE_RANGE) ?? null;
     if (hostile) {
       this.lastAction = "fight";
-      this.port.attack();
+      const started = this.port.startCombat?.("mob", 16) ?? false;
+      if (started) this.defending = true;
+      else this.port.attack();
       return [
-        this.entry("action", "un monstre approche : je frappe"),
+        this.entry("action", "un monstre approche : je passe en combat"),
         this.entry("chat", voiceLine("fighting", this.random))
       ];
     }
@@ -115,12 +162,77 @@ export class BotPolicy {
     this.misses = 0;
     this.stuck = 0;
     this.lastPosition = null;
+    this.defending = false;
+
+    // Toute nouvelle tâche qui n'est pas un duel coupe le duel en cours.
+    if (order.kind !== "pvp" && order.kind !== "stop") this.port.stopPvp?.();
 
     if (order.kind === "stop") {
       this.goal = null;
+      this.port.stopPvp?.();
       this.port.stopMoving?.();
       this.lastAction = "wait";
       return [this.entry("action", "ordre reçu : stop"), this.entry("chat", orderAcknowledgement(order, this.random))];
+    }
+
+    if (order.kind === "pvp") {
+      if (!this.port.startPvp) {
+        this.goal = null;
+        this.lastAction = "wait";
+        return [
+          this.entry("error", "ce client ne sait pas encore se battre en PvP"),
+          this.entry("chat", "Pas de PvP ici : ce client ne sait pas viser une entité.")
+        ];
+      }
+      const started = this.port.startPvp(order.cps);
+      this.goal = started ? { kind: "pvp", cps: order.cps } : null;
+      this.lastAction = started ? "pvp" : "wait";
+      const chat = started
+        ? orderAcknowledgement(order, this.random)
+        : "Personne à portée. Un duel, ça se joue à deux, et l'autre doit être dans les 24 blocs.";
+      return [
+        this.entry(
+          started ? "action" : "info",
+          started ? `duel lancé à ${order.cps} clics par seconde` : "aucun joueur à portée pour un duel"
+        ),
+        this.entry("chat", chat)
+      ];
+    }
+
+    if (order.kind === "map") {
+      const url = this.port.chunkbaseMapUrl?.() ?? null;
+      if (!url) {
+        this.lastAction = "wait";
+        return [
+          this.entry("error", "seed inconnue : impossible d'ouvrir la carte de la seed"),
+          this.entry("chat", "Pas de seed, pas de carte. Donne-moi la seed du monde et je t'ouvre Chunkbase.")
+        ];
+      }
+      this.lastAction = "wait";
+      return [
+        this.entry("action", "carte complète de la seed prête"),
+        this.entry("chat", `Carte complète de la seed : ${url}`)
+      ];
+    }
+
+    if (order.kind === "stronghold") {
+      const info = this.port.stronghold?.();
+      if (!info) {
+        this.lastAction = "wait";
+        return [
+          this.entry("error", "seed inconnue : impossible de calculer un stronghold"),
+          this.entry("chat", "Pas de seed, pas de carte. Donne-moi la seed du monde et je te sors Chunkbase.")
+        ];
+      }
+      this.lastAction = "wait";
+      const x = Math.round(info.position.x);
+      const z = Math.round(info.position.z);
+      const distance = Math.round(info.distance);
+      const url = info.url ?? this.port.chunkbaseUrl?.() ?? "lien indisponible";
+      return [
+        this.entry("action", `direction approximative du stronghold : (${x}, ${z}), à ${distance} blocs`),
+        this.entry("chat", `Stronghold estimé vers (${x}, ${z}), à ${distance} blocs. Exact sur Chunkbase : ${url}`)
+      ];
     }
 
     if (order.kind === "go") {
@@ -157,7 +269,7 @@ export class BotPolicy {
 
   /** Mine la colonne sous les pieds, ou une cible choisie par l'agent. */
   mine(target?: Vec3): AgentLogEntry[] {
-    if (!this.port.joined || this.goal) return [];
+    if (!this.port.joined || this.goal || this.defending) return [];
     const position = this.port.position;
     const block = target ?? { x: Math.floor(position.x), y: Math.floor(position.y) - 1, z: Math.floor(position.z) };
     const dug = this.port.dig(block);
@@ -174,14 +286,16 @@ export class BotPolicy {
 
   /** Avance de quelques blocs dans une direction, puis tourne. */
   roam(): AgentLogEntry[] {
-    if (!this.port.joined || this.goal) return [];
+    if (!this.port.joined || this.goal || this.defending) return [];
     const direction = this.random() > 0.5 ? 1 : -1;
     return this.step(direction, 3);
   }
 
-  /** Repas périodique : sert quand le protocole ne transmet pas la satiété. */
+  /** Repas périodique : filet de sécurité si le serveur ne synchronise pas la faim. */
   feed(): AgentLogEntry[] {
-    if (!this.port.joined) return [];
+    // Pendant un duel, le contrôleur de combat gère la nourriture et garde
+    // l'épée en main : un repas périodique changerait la barre au mauvais moment.
+    if (!this.port.joined || this.defending || this.goal?.kind === "pvp") return [];
     const ate = this.port.eat();
     this.lastAction = ate ? "eat" : this.lastAction;
     return [this.entry(ate ? "action" : "info", ate ? "je grignote quelque chose" : "rien à manger dans la barre rapide")];
@@ -214,9 +328,11 @@ export class BotPolicy {
 
   /** Le client signale une mort : l'agent respawn et le dit. */
   onDeath(): AgentLogEntry[] {
+    this.port.stopPvp?.();
     this.port.respawn();
     this.lastAction = "wait";
     this.goal = null;
+    this.defending = false;
     this.target = null;
     this.digging = null;
     return [this.entry("action", "je suis mort, je respawn")];
@@ -235,6 +351,9 @@ export class BotPolicy {
         return this.come();
       case "explore":
         return this.explore(goal);
+      case "pvp":
+        // Le contrôleur de combat tourne seul ; `decide` gère la fin du duel.
+        return [];
     }
   }
 
@@ -369,9 +488,11 @@ export class BotPolicy {
 
   private giveUp(reason: string): AgentLogEntry[] {
     this.goal = null;
+    this.defending = false;
     this.target = null;
     this.digging = null;
     this.stuck = 0;
+    this.port.stopPvp?.();
     this.port.stopMoving?.();
     return [this.entry("error", reason), this.entry("chat", "Bon. J'abandonne. Ce n'était pas un bon plan.")];
   }
@@ -409,6 +530,12 @@ function describe(order: Order): string {
       return "rejoindre le joueur";
     case "explore":
       return "explorer";
+    case "pvp":
+      return `duel PvP à ${order.cps} clics par seconde`;
+    case "stronghold":
+      return "chercher un stronghold";
+    case "map":
+      return "ouvrir la carte de la seed";
     case "stop":
       return "s'arrêter";
   }

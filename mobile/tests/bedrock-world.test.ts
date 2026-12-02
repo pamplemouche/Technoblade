@@ -87,7 +87,135 @@ describe('modèle du monde Bedrock', () => {
   it('reconnaît les aliments des deux écritures', () => {
     expect(isFood('minecraft:cooked_porkchop')).toBe(true);
     expect(isFood('bread')).toBe(true);
+    expect(isFood('enchanted_golden_apple')).toBe(true);
     expect(isFood('minecraft:stone')).toBe(false);
     expect(isFood(null)).toBe(false);
+  });
+
+  it('retient la seed du monde pour Chunkbase', () => {
+    const world = new BedrockWorld();
+    world.apply('start_game', { runtime_entity_id: 1n, player_position: { x: 0, y: 64, z: 0 }, seed: -123n });
+
+    expect(world.seed).toBe(-123n);
+    expect(world.seedText).toBe('-123');
+  });
+
+  it('rétablit le signe d’une seed lue en lu64', () => {
+    const world = new BedrockWorld();
+    world.apply('start_game', {
+      runtime_entity_id: 1n,
+      player_position: { x: 0, y: 64, z: 0 },
+      seed: 0xffffffffffffffffn,
+    });
+
+    expect(world.seedText).toBe('-1');
+  });
+
+  it('suit les autres joueurs et trouve le plus proche', () => {
+    const world = new BedrockWorld();
+    world.apply('start_game', { runtime_entity_id: 1n, player_position: { x: 0, y: 64, z: 0 } });
+    world.apply('add_player', { runtime_id: 2n, username: 'Alex', position: { x: 2, y: 64, z: 0 } });
+    world.apply('add_player', { runtime_id: 3n, username: 'Steve', position: { x: 10, y: 64, z: 0 } });
+
+    expect(world.nearestPlayer(5)?.name).toBe('Alex');
+    expect(world.entity(3n)?.name).toBe('Steve');
+
+    world.apply('move_player', { runtime_id: 3n, position: { x: 1, y: 64, z: 0 }, pitch: 0, yaw: 0, mode: 'teleport' });
+    expect(world.nearestPlayer(5)?.name).toBe('Steve');
+  });
+
+  it('choisit la meilleure arme et la meilleure nourriture', () => {
+    const world = new BedrockWorld();
+    world.apply('item_registry', {
+      itemstates: [
+        { name: 'minecraft:stone_sword', runtime_id: 400 },
+        { name: 'minecraft:diamond_sword', runtime_id: 401 },
+        { name: 'minecraft:bread', runtime_id: 402 },
+        { name: 'minecraft:golden_apple', runtime_id: 403 },
+      ],
+    });
+    world.apply('inventory_content', {
+      input: [
+        { network_id: 400, count: 1 },
+        { network_id: 401, count: 1 },
+        { network_id: 402, count: 3 },
+        { network_id: 403, count: 1 },
+      ],
+    });
+
+    expect(world.bestWeaponSlot()).toBe(1);
+    expect(world.bestFoodSlot()).toBe(3);
+  });
+
+  it('reconnaît un bloc liquide', () => {
+    const world = new BedrockWorld();
+    world.apply('item_registry', { itemstates: [{ name: 'minecraft:water', runtime_id: 8 }] });
+    world.apply('update_block', { position: { x: 0, y: 64, z: 0 }, block_runtime_id: 8 });
+
+    expect(world.liquidAt(0, 64, 0)).toBe(true);
+    expect(world.liquidAt(1, 64, 0)).toBe(false);
+  });
+
+  it('lit la faim réelle dans la synchronisation de mouvement', () => {
+    const world = new BedrockWorld();
+    world.apply('client_movement_prediction_sync', { health: 13.5, hunger: 6.5 });
+
+    expect(world.health).toBe(13.5);
+    expect(world.food).toBe(6.5);
+  });
+
+  it('trouve les objets du PvP avancé et les flèches dans l’inventaire', () => {
+    const world = new BedrockWorld();
+    world.apply('item_registry', {
+      itemstates: [
+        { name: 'minecraft:bow', runtime_id: 500 },
+        { name: 'minecraft:shield', runtime_id: 501 },
+        { name: 'minecraft:potion', runtime_id: 502 },
+        { name: 'minecraft:water_bucket', runtime_id: 503 },
+        { name: 'minecraft:arrow', runtime_id: 504 },
+      ],
+    });
+    world.apply('inventory_content', {
+      input: [
+        { network_id: 500, count: 1 },
+        { network_id: 501, count: 1 },
+        { network_id: 502, count: 1 },
+        { network_id: 503, count: 1 },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        { network_id: 504, count: 32 },
+      ],
+    });
+
+    expect(world.bestBowSlot()).toBe(0);
+    expect(world.bestShieldSlot()).toBe(1);
+    expect(world.bestPotionSlot()).toBe(2);
+    expect(world.bestWaterBucketSlot()).toBe(3);
+    expect(world.itemCount('arrow')).toBe(32);
+  });
+
+  it('reconnaît un monstre annoncé avec son identifiant complet', () => {
+    const world = new BedrockWorld();
+    world.apply('add_entity', { runtime_id: 9n, entity_type: 'minecraft:zombie', position: { x: 2, y: 64, z: 0 } });
+
+    expect(world.nearestHostile(6)?.name).toBe('zombie');
+  });
+
+  it('trie les joueurs vus et repère une toile d’araignée', () => {
+    const world = new BedrockWorld();
+    world.apply('item_registry', { itemstates: [{ name: 'minecraft:web', runtime_id: 600 }] });
+    world.apply('start_game', { runtime_entity_id: 1n, player_position: { x: 0, y: 64, z: 0 } });
+    world.apply('add_player', { runtime_id: 2n, username: 'Alex', position: { x: 10, y: 64, z: 0 } });
+    world.apply('add_player', { runtime_id: 3n, username: 'Steve', position: { x: 2, y: 64, z: 0 } });
+    world.apply('update_block', { position: { x: 0, y: 64, z: 0 }, block_runtime_id: 600 });
+
+    expect(world.players().map((player) => player.name)).toEqual(['Steve', 'Alex']);
+    expect(world.players()[0].distance).toBe(2);
+    expect(world.cobwebAt({ x: 0, y: 64, z: 0 })?.name).toBe('minecraft:web');
+    expect(world.cobwebAt({ x: 1, y: 64, z: 0 })).toBeNull();
   });
 });

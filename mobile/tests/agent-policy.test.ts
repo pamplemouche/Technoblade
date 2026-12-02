@@ -108,6 +108,34 @@ describe('politique de l’agent', () => {
     expect(policy.action).toBe('fight');
   });
 
+  it('pilote un vrai combat contre un monstre, sans redémarrer à chaque tick', () => {
+    let active = true;
+    let starts = 0;
+    const { port, seen } = fakePort({
+      nearestHostile: () => ({ x: 10, y: 64, z: 0 }),
+      startCombat: (kind, cps) => {
+        starts += 1;
+        expect(kind).toBe('mob');
+        expect(cps).toBe(16);
+        return true;
+      },
+      pvpActive: () => active,
+    });
+    const policy = new BotPolicy(port);
+
+    const first = policy.decide();
+    expect(starts).toBe(1);
+    expect(seen.attacks).toBe(0);
+    expect(first[0].text).toContain('combat');
+
+    policy.decide();
+    expect(starts).toBe(1);
+
+    active = false;
+    const finished = policy.decide();
+    expect(finished[0].text).toContain('terminé');
+  });
+
   it('grignote quand on le lui demande, même sans faim connue', () => {
     const { port, seen } = fakePort();
     const policy = new BotPolicy(port);
