@@ -2,7 +2,8 @@
  * Ordres en français, tels qu'un joueur les écrirait dans le chat.
  *
  * Volontairement limité à ce que l'agent sait vraiment faire : couper du bois,
- * miner un minerai précis, aller dans une direction, venir, explorer, s'arrêter.
+ * miner un minerai précis, aller dans une direction, venir, explorer, grimper,
+ * s'arrêter.
  * Un ordre non reconnu renvoie `null` : l'agent répond alors qu'il n'a pas
  * compris, au lieu de partir au hasard.
  */
