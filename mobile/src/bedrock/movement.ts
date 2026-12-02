@@ -14,6 +14,10 @@ export interface MovementWorld {
   /** `true`/`false` si le bloc est connu, `null` sinon. */
   solidAt(x: number, y: number, z: number): boolean | null;
   liquidAt?(x: number, y: number, z: number): boolean | null;
+  /** Échelle, liane, échafaudage : on peut y monter ou en descendre. */
+  climbableAt?(x: number, y: number, z: number): boolean | null;
+  /** Échafaudage : drapeaux `ascend_block` / `descend_block` en plus. */
+  scaffoldAt?(x: number, y: number, z: number): boolean | null;
 }
 
 export interface PlanStepOptions {
@@ -41,6 +45,7 @@ export interface PlanStepResult {
 const WALK_STEP = 0.22;
 const SPRINT_STEP = 0.28;
 const HOP_INTERVAL_MS = 600;
+const CLIMB_STEP = 0.2;
 
 /**
  * Convertit une entrée locale (`x` = strafe, `z` = avant) en déplacement monde.
@@ -100,6 +105,9 @@ export function planStep(
 
   let blocked = false;
   let jumping = false;
+  let climbing = false;
+  let descending = false;
+  let onScaffold = false;
   let nextY = from.y;
 
   if (world) {
@@ -118,13 +126,33 @@ export function planStep(
     }
     if (head === true) blocked = true;
 
+    const currentX = Math.floor(from.x);
+    const currentZ = Math.floor(from.z);
+    const onClimbable =
+      world.climbableAt?.(blockX, feetY, blockZ) === true ||
+      world.climbableAt?.(blockX, feetY + 1, blockZ) === true ||
+      world.climbableAt?.(currentX, feetY, currentZ) === true ||
+      world.climbableAt?.(currentX, feetY + 1, currentZ) === true;
+    onScaffold =
+      world.scaffoldAt?.(blockX, feetY, blockZ) === true ||
+      world.scaffoldAt?.(currentX, feetY, currentZ) === true;
+    if (onClimbable) {
+      if (dy > 0.15) {
+        climbing = true;
+        nextY = from.y + CLIMB_STEP;
+      } else if (dy < -0.15) {
+        descending = true;
+        nextY = from.y - CLIMB_STEP;
+      }
+    }
+
     const nextLiquid = world.liquidAt?.(blockX, feetY, blockZ) === true ||
       world.liquidAt?.(blockX, feetY + 1, blockZ) === true;
     const goalLiquid = world.liquidAt?.(Math.floor(waypoint.x), Math.floor(waypoint.y), Math.floor(waypoint.z)) === true;
     if (nextLiquid && !goalLiquid) blocked = true;
   }
 
-  if (!blocked && !jumping) {
+  if (!blocked && !jumping && !climbing && !descending) {
     if (dy > 0.6) {
       if (canJump) {
         jumping = true;
@@ -159,12 +187,18 @@ export function planStep(
 
   const flags: string[] = [];
   if (sprint) flags.push("sprinting");
-  if (jumping) flags.push("jumping");
+  if (climbing) {
+    flags.push("jumping");
+    if (onScaffold) flags.push("ascend_block");
+  } else if (descending) {
+    flags.push("sneaking");
+    if (onScaffold) flags.push("descend_block");
+  } else if (jumping) flags.push("jumping");
 
   return {
     position: { x: nextX, y: nextY, z: nextZ },
     yaw,
-    move: { x: 0, z: 1 },
+    move: descending ? { x: 0, z: 0 } : { x: 0, z: 1 },
     flags,
     arrived: false,
     blocked: false,

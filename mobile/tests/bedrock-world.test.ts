@@ -63,6 +63,26 @@ describe('modèle du monde Bedrock', () => {
     expect(world.nearestHostile(8)?.name).toBe('zombie');
   });
 
+  it('distingue les blocs grimpables et le dessus d’un échafaudage', () => {
+    const world = new BedrockWorld();
+    world.apply('item_registry', {
+      itemstates: [
+        { name: 'minecraft:ladder', runtime_id: 500 },
+        { name: 'minecraft:scaffolding', runtime_id: 501 },
+        { name: 'minecraft:stone', runtime_id: 502 },
+      ],
+    });
+    world.apply('update_block', { position: { x: 1, y: 64, z: 0 }, block_runtime_id: 500 });
+    world.apply('update_block', { position: { x: 2, y: 64, z: 0 }, block_runtime_id: 501 });
+    world.apply('update_block', { position: { x: 3, y: 64, z: 0 }, block_runtime_id: 502 });
+
+    expect(world.climbableAt(1, 64, 0)).toBe(true);
+    expect(world.scaffoldAt(1, 64, 0)).toBe(false);
+    expect(world.climbableAt(2, 64, 0)).toBe(true);
+    expect(world.scaffoldAt(2, 64, 0)).toBe(true);
+    expect(world.climbableAt(3, 64, 0)).toBe(false);
+  });
+
   it('trouve un aliment dans la barre rapide', () => {
     const world = new BedrockWorld();
     world.apply('item_registry', {

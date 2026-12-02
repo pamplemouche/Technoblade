@@ -136,6 +136,48 @@ describe('politique de l’agent', () => {
     expect(finished[0].text).toContain('terminé');
   });
 
+  it('monte une échelle jusqu’au sommet', () => {
+    const { port, seen } = fakePort({
+      nearestBlock: (names) =>
+        names.includes('minecraft:ladder')
+          ? { position: { x: 2, y: 64, z: 0 }, name: 'minecraft:ladder' }
+          : null,
+      blockNameAt: (position) =>
+        position.x === 2 && position.z === 0 && position.y >= 64 && position.y <= 66
+          ? 'minecraft:ladder'
+          : 'minecraft:air',
+    });
+    const policy = new BotPolicy(port);
+
+    policy.hear('monte à l’échelle');
+    const logs = policy.decide();
+    policy.decide();
+
+    expect(logs[0].text).toContain('grimpe');
+    expect(seen.moves[0].target).toEqual({ x: 2, y: 66, z: 0 });
+    expect(policy.action).toBe('climb');
+  });
+
+  it('monte un échafaudage jusqu’à sa plateforme', () => {
+    const { port, seen } = fakePort({
+      nearestBlock: (names) =>
+        names.includes('minecraft:scaffolding')
+          ? { position: { x: 3, y: 64, z: 1 }, name: 'minecraft:scaffolding' }
+          : null,
+      blockNameAt: (position) =>
+        position.x === 3 && position.z === 1 && position.y >= 64 && position.y <= 66
+          ? 'minecraft:scaffolding'
+          : 'minecraft:air',
+    });
+    const policy = new BotPolicy(port);
+
+    policy.hear('grimpe sur l’échafaudage');
+    policy.decide();
+    policy.decide();
+
+    expect(seen.moves[0].target).toEqual({ x: 3, y: 67, z: 1 });
+  });
+
   it('grignote quand on le lui demande, même sans faim connue', () => {
     const { port, seen } = fakePort();
     const policy = new BotPolicy(port);

@@ -75,8 +75,13 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   au seau d'eau (`click_block` sur le sol, pas dans le vide) ; toile d'araignée
   aux pieds ⇒ `start_break` + saut latéral. Sans seau ou sans bloc connu, ne pas
   bloquer le combat : `updateFall` renvoie `false`.
-- `movement.ts` : le pas local ajoute sprint, saut d'un bloc, chute et refus des
+- `movement.ts` : le pas local ajoute sprint, saut d'un bloc, montée/descente
+  des échelles, lianes et échafaudages (`climbableAt`), chute et refus des
   liquides. La position reste une prédiction ; `move_player` du serveur gagne.
+- `path.ts` : l'A* accepte `climbableAt` (verticale) et `scaffoldAt` (le dessus
+  d'un échafaudage porte le joueur). Ne pas traiter les lianes comme un sol :
+  une échelle ou une vigne se grimpe, mais seule la face supérieure d'un
+  échafaudage porte le joueur.
 - `structures.ts` : **estimation** des strongholds Bedrock (trois à partir de 453 blocs,
   puis des candidats plus loin). Ne pas la présenter comme la coordonnée exacte du jeu.
 - `chunkbase.ts` : le lien exact est un fragment

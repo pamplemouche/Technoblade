@@ -468,6 +468,9 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
               <Pressable style={styles.orderChip} onPress={() => sendOrder('duel 20 cps')}>
                 <Text style={styles.orderChipText}>Duel PvP (20 CPS)</Text>
               </Pressable>
+              <Pressable style={styles.orderChip} onPress={() => sendOrder('grimpe')}>
+                <Text style={styles.orderChipText}>Grimper</Text>
+              </Pressable>
               <Pressable style={styles.orderChip} onPress={() => sendOrder('stronghold')}>
                 <Text style={styles.orderChipText}>Stronghold</Text>
               </Pressable>

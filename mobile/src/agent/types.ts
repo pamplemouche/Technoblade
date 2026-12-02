@@ -12,7 +12,7 @@ export interface Vec3 {
   z: number;
 }
 
-export type AgentAction = "gatherWood" | "mineOre" | "explore" | "eat" | "goHome" | "fight" | "pvp" | "wait";
+export type AgentAction = "gatherWood" | "mineOre" | "explore" | "climb" | "eat" | "goHome" | "fight" | "pvp" | "wait";
 
 export type AgentLogKind = "action" | "chat" | "info" | "error";
 

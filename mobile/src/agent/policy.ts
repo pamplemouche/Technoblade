@@ -12,7 +12,7 @@
  *    carte : trouver le bloc, s'en approcher par un chemin, le casser, recommencer.
  */
 
-import { LOG_BLOCKS, bareName } from "../bedrock/blocks";
+import { CLIMBABLE_BLOCKS, LOG_BLOCKS, bareName, isClimbable, isScaffolding } from "../bedrock/blocks";
 import { Mind } from "../brain/mind";
 import { voiceLine, voiceReply } from "../brain/voice";
 import { Order, orderAcknowledgement, parseOrder } from "./orders";
@@ -37,6 +37,7 @@ type Goal =
   | { kind: "go"; target: Vec3 }
   | { kind: "come" }
   | { kind: "explore"; target: Vec3 | null; left: number }
+  | { kind: "climb"; target: Vec3 | null }
   | { kind: "pvp"; cps: number };
 
 export class BotPolicy {
@@ -235,7 +236,10 @@ export class BotPolicy {
       ];
     }
 
-    if (order.kind === "go") {
+    if (order.kind === "climb") {
+      this.goal = { kind: "climb", target: null };
+      this.lastAction = "climb";
+    } else if (order.kind === "go") {
       const position = this.port.position;
       const step = order.blocks;
       this.goal = {
@@ -345,6 +349,8 @@ export class BotPolicy {
         return this.harvest(LOG_BLOCKS, goal, "bois");
       case "mine":
         return this.harvest(goal.blocks, goal, goal.label);
+      case "climb":
+        return this.climb(goal);
       case "go":
         return this.walkTo(goal.target, "arrivé à destination");
       case "come":
@@ -417,6 +423,41 @@ export class BotPolicy {
     this.misses = 0;
     port.dig(this.digging);
     return [this.entry("action", `je casse ${label} en (${this.digging.x}, ${this.digging.y}, ${this.digging.z})`)];
+  }
+
+  /** Cherche une échelle, une liane ou un échafaudage et monte jusqu'en haut. */
+  private climb(goal: { target: Vec3 | null }): AgentLogEntry[] {
+    if (!goal.target) {
+      goal.target = this.findClimbTarget();
+      if (!goal.target) {
+        this.goal = null;
+        return [
+          this.entry("info", "aucune échelle, liane ou échafaudage en vue sur la carte"),
+          this.entry("chat", "Je ne vois rien à grimper. Même pas un mur. C'est décevant.")
+        ];
+      }
+      return [this.entry("action", `je grimpe en (${goal.target.x}, ${goal.target.z})`)];
+    }
+    return this.walkTo(goal.target, "arrivé en haut");
+  }
+
+  /** Sommet de la colonne grimpable la plus proche, ou `null`. */
+  private findClimbTarget(): Vec3 | null {
+    const found = this.port.nearestBlock?.(CLIMBABLE_BLOCKS, 48) ?? null;
+    if (!found) return null;
+    let top = found.position.y;
+    let topName = found.name;
+    while (top - found.position.y < 48) {
+      const name = this.port.blockNameAt?.({ x: found.position.x, y: top + 1, z: found.position.z }) ?? null;
+      if (!isClimbable(name) && !isScaffolding(name)) break;
+      top += 1;
+      topName = name ?? topName;
+    }
+    return {
+      x: found.position.x,
+      y: isScaffolding(topName) === true ? top + 1 : top,
+      z: found.position.z
+    };
   }
 
   private walkTo(target: Vec3, done: string): AgentLogEntry[] {
@@ -536,6 +577,8 @@ function describe(order: Order): string {
       return "chercher un stronghold";
     case "map":
       return "ouvrir la carte de la seed";
+    case "climb":
+      return "grimper une échelle, une liane ou un échafaudage";
     case "stop":
       return "s'arrêter";
   }

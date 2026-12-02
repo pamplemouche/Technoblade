@@ -75,6 +75,34 @@ describe('chemin', () => {
     expect(standable(world, { x: 1, y: 0, z: 0 })).toBe(false);
   });
 
+  it('monte une échelle sur plusieurs blocs', () => {
+    const world = {
+      solidAt: (x: number, y: number, z: number): boolean | null => y === 0,
+      climbableAt: (x: number, y: number, z: number): boolean | null =>
+        x === 2 && z === 0 && y >= 1 && y <= 5,
+    };
+    const path = findPath(world, { x: 0, y: 1, z: 0 }, { x: 2, y: 5, z: 0 });
+
+    expect(path).not.toBeNull();
+    expect(path!.at(-1)).toEqual({ x: 2, y: 5, z: 0 });
+    expect(path!.some((step) => step.y === 3)).toBe(true);
+  });
+
+  it('monte un échafaudage et se tient sur sa face supérieure', () => {
+    const world = {
+      solidAt: (x: number, y: number, z: number): boolean | null => y === 0,
+      climbableAt: (x: number, y: number, z: number): boolean | null =>
+        x === 1 && z === 0 && y >= 1 && y <= 3,
+      scaffoldAt: (x: number, y: number, z: number): boolean | null =>
+        x === 1 && z === 0 && y >= 1 && y <= 3,
+    };
+    const path = findPath(world, { x: 0, y: 1, z: 0 }, { x: 1, y: 4, z: 0 });
+
+    expect(path).not.toBeNull();
+    expect(path!.at(-1)).toEqual({ x: 1, y: 4, z: 0 });
+    expect(path!.some((step) => step.y === 3)).toBe(true);
+  });
+
   it('préfère le terrain connu au brouillard', () => {
     const world = {
       solidAt: (x: number, y: number, z: number): boolean | null => {
