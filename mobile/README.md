@@ -69,11 +69,12 @@ produisent jamais de charabia.
 - `src/bedrock/live.ts` : télémétrie partagée (vie, faim, coordonnées, joueurs).
   Le HUD la lit sans posséder le client RakNet.
 - `src/bedrock/movement.ts` : pas de déplacement avec sprint, saut d'un bloc,
-  chute contrôlée et refus des liquides.
+  montée/descente des échelles, lianes et échafaudages, chute contrôlée et refus
+  des liquides.
 - `src/bedrock/structures.ts` : estimation locale des strongholds Bedrock.
 - `src/bedrock/chunkbase.ts` : lien Chunkbase exact
   (`#seed=…&platform=…&x=…&z=…&pois=St`). La seed vient de `start_game`.
-- Ordres : `duel`, `pvp 20 cps`, `attaque-le`, `stronghold`, `chunkbase`, `carte du monde`.
+- Ordres : `duel`, `pvp 20 cps`, `attaque-le`, `monte`/`grimpe`, `stronghold`, `chunkbase`, `carte du monde`.
 
 ## Compiler
 
@@ -99,7 +100,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-192 tests actifs et 4 ignorés.
+203 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -130,7 +131,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             192 tests actifs
+tests/             203 tests actifs
 ```
 
 ## Limites

@@ -4,6 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { isClimbable, isScaffolding } from '../src/bedrock/blocks';
 import { MovementWorld, localToWorld, planStep } from '../src/bedrock/movement';
 
 function flat(overrides: Partial<MovementWorld> = {}): MovementWorld {
@@ -17,6 +18,23 @@ function flat(overrides: Partial<MovementWorld> = {}): MovementWorld {
     ...overrides,
   };
 }
+
+describe('blocs grimpables', () => {
+  it('reconnaît les échelles, lianes et échafaudages', () => {
+    expect(isClimbable('minecraft:ladder')).toBe(true);
+    expect(isClimbable('minecraft:scaffolding')).toBe(true);
+    expect(isClimbable('minecraft:vine')).toBe(true);
+    expect(isClimbable('minecraft:twisting_vines_plant')).toBe(true);
+    expect(isClimbable('minecraft:cave_vines')).toBe(true);
+    expect(isClimbable('minecraft:stone')).toBe(false);
+    expect(isClimbable(null)).toBeNull();
+  });
+
+  it('distingue l’échafaudage, qui porte aussi le joueur', () => {
+    expect(isScaffolding('minecraft:scaffolding')).toBe(true);
+    expect(isScaffolding('minecraft:ladder')).toBe(false);
+  });
+});
 
 describe('entrée locale vers le monde', () => {
   it('avance vers +z quand le joueur regarde vers +z', () => {
@@ -107,6 +125,61 @@ describe('pas de déplacement', () => {
     const step = planStep({ x: 0.9, y: 64, z: 0.5 }, { x: 4, y: 64, z: 0.5 }, world);
 
     expect(step.blocked).toBe(true);
+  });
+
+  it('monte une échelle sans sauter comme sur un mur', () => {
+    const world = flat({
+      solidAt: (x, y, z) => {
+        if (y <= 63) return true;
+        return false;
+      },
+      climbableAt: (x, y, z) => x === 0 && z === 0 && y >= 64 && y <= 68,
+    });
+    const step = planStep({ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 67, z: 0.5 }, world, {
+      sprint: true,
+      jump: true,
+    });
+
+    expect(step.blocked).toBe(false);
+    expect(step.flags).toContain('jumping');
+    expect(step.position.y).toBeGreaterThan(64);
+    expect(step.position.y).toBeLessThan(65);
+    expect(step.position.x).toBe(0.5);
+    expect(step.position.z).toBe(0.5);
+  });
+
+  it('ajoute les drapeaux d’échafaudage quand il monte dessus', () => {
+    const world = flat({
+      solidAt: (x, y, z) => y <= 63,
+      climbableAt: (x, y, z) => x === 0 && z === 0 && y >= 64 && y <= 68,
+      scaffoldAt: (x, y, z) => x === 0 && z === 0 && y >= 64 && y <= 68,
+    });
+    const up = planStep({ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 67, z: 0.5 }, world);
+    const down = planStep({ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 61, z: 0.5 }, world);
+
+    expect(up.flags).toEqual(expect.arrayContaining(['jumping', 'ascend_block']));
+    expect(down.flags).toEqual(expect.arrayContaining(['sneaking', 'descend_block']));
+  });
+
+  it('descend une échelle en s’accroupissant', () => {
+    const world = flat({
+      solidAt: (x, y, z) => {
+        if (y <= 63) return true;
+        return false;
+      },
+      climbableAt: (x, y, z) => x === 0 && z === 0 && y >= 60 && y <= 64,
+    });
+    const step = planStep({ x: 0.5, y: 64, z: 0.5 }, { x: 0.5, y: 61, z: 0.5 }, world, {
+      sprint: true,
+      jump: true,
+    });
+
+    expect(step.blocked).toBe(false);
+    expect(step.flags).toContain('sneaking');
+    expect(step.flags).not.toContain('jumping');
+    expect(step.move).toEqual({ x: 0, z: 0 });
+    expect(step.position.y).toBeLessThan(64);
+    expect(step.position.y).toBeGreaterThan(63);
   });
 
   it('se laisse tomber sans dépasser la chute validée', () => {

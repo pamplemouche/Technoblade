@@ -43,7 +43,7 @@ répliques sont dans le binaire de l'application.
 cd mobile
 npm install
 npx expo start          # QR code pour Expo Go, ou simulateur
-npm test                # 192 tests actifs (4 ignorés)
+npm test                # 203 tests actifs (4 ignorés)
 npx tsc --noEmit
 ```
 
@@ -166,8 +166,9 @@ Ce que ça change en jeu :
 - **il vise vraiment** : `dig` choisit la face du bloc tournée vers lui, l'oriente
   (yaw/pitch), envoie `start_break`, signale la casse à chaque tick, puis
   `stop_break` — et constate la disparition par `update_block` ;
-- **il contourne** : le déplacement passe par un A* sur les blocs connus (montée
-  d'un bloc, chute de trois, détour plutôt que mur) au lieu d'une ligne droite ;
+- **il contourne et il grimpe** : le déplacement passe par un A* sur les blocs
+  connus (montée d'un bloc, échelle, liane, échafaudage, chute de trois, détour
+  plutôt que mur) au lieu d'une ligne droite ;
 - **il cherche ce qu'on lui demande** : minerai repéré par son nom dans 48 blocs
   autour, puis approche, puis casse, jusqu'à en avoir assez.
 
@@ -180,6 +181,7 @@ Dans le chat du jeu, ou depuis le champ **Donner un ordre** de l'écran Bedrock 
 | `coupe du bois`, `abats un arbre` | trois troncs, le plus proche d'abord |
 | `mine du fer`, `mine du diamant`, `cherche du charbon`… | quatre blocs du minerai demandé |
 | `va au nord sur 12 blocs` (nord/sud/est/ouest) | marche jusqu'au point, chemin compris |
+| `monte`, `grimpe`, `échelle`, `échafaudage`, `liane` | cherche le bloc grimpable le plus proche et monte jusqu'en haut |
 | `viens`, `suis-moi` | rejoint le joueur le plus proche |
 | `explore` | quatre bonds de 10 à 18 blocs |
 | `duel`, `pvp 20 cps`, `attaque-le` | duel contre le joueur le plus proche, cadence réglable (1–24 CPS) |
@@ -252,11 +254,12 @@ une coordonnée.
   où ça s'arrête.
 - **Pas de rendu 3D** : le client joue (session, spawn, chat, ordres) mais
   n'affiche pas le monde.
-- **Chemin imparfait** : l'A* ne grimpe qu'un bloc et ne pose rien — pas
-  d'échelle, pas de pilier, pas de saut de deux blocs, pas de nage. Un obstacle
-  de plus d'un bloc fait renoncer l'agent, qui le dit dans le journal. Le pas
-  local ajoute sprint, saut, chute et refus des liquides, mais la position reste
-  une prédiction : le serveur corrige avec `move_player`.
+- **Chemin imparfait** : l'A* monte d'un bloc et emprunte les échelles, lianes
+  et échafaudages déjà posés, mais il ne pose rien — pas de pilier, pas de saut
+  de deux blocs, pas de nage. Un obstacle sans bloc grimpable fait renoncer
+  l'agent, qui le dit dans le journal. Le pas local ajoute sprint, saut, chute et
+  refus des liquides, mais la position reste une prédiction : le serveur corrige
+  avec `move_player`.
 - **PvP dépend de l'équipement** : le bouclier, l'arc et les potions doivent être
   dans la barre rapide (ou le bouclier en main secondaire). Sans flèche, le tir
   est refusé par le serveur ; sans potion de soin, l'agent mange. Une hache

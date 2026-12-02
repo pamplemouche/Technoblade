@@ -12,7 +12,7 @@
  */
 
 import { Vec3 } from "../agent/types";
-import { bareName, isLiquid, isSolid } from "./blocks";
+import { bareName, isClimbable, isLiquid, isScaffolding, isSolid } from "./blocks";
 import { ChunkColumn, SECTION_VOLUME, blockIndex, decodeChunk, sectionBlock } from "./chunk";
 
 export interface WorldEntity {
@@ -212,6 +212,15 @@ export class BedrockWorld {
   /** `true`/`false` si le bloc est connu, `null` sinon. */
   solidAt(x: number, y: number, z: number): boolean | null {
     return isSolid(this.blockNameAt(x, y, z));
+  }
+
+  /** `true` si le bloc se grimpe (échelle, liane, échafaudage…). */
+  climbableAt(x: number, y: number, z: number): boolean | null {
+    return isClimbable(this.blockNameAt(x, y, z));
+  }
+  /** `true` si le bloc est un échafaudage : sa face supérieure porte le joueur. */
+  scaffoldAt(x: number, y: number, z: number): boolean | null {
+    return isScaffolding(this.blockNameAt(x, y, z));
   }
 
   /** Nombre de colonnes de terrain reçues (affiché dans l'application). */
