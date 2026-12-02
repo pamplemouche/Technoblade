@@ -65,11 +65,15 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +
   JWS ES384 des empreintes DTLS) ; la réponse du serveur est vérifiée avant
   `setRemoteDescription`, puis `a=identity` est retiré du SDP.
-- **Realms NetherNet** : `RealmsClient.join()` renvoie `NETHERNET_JSONRPC` avec
-  `networkId` ; le signaling passe par
+- **Realms NetherNet** : `RealmsClient.join()` renvoie `NETHERNET_JSONRPC` ou
+  `NETHERNET` (legacy) avec `networkId`. JSON-RPC :
   `wss://signal.franchise.minecraft-services.net/ws/v1.0/messaging/connect`
-  (`Authorization: mcToken`, TURN, JSON-RPC `Signaling_SendClientMessage_v1_0`).
-  Ne pas réutiliser le signaling HTTP `/v1/join` pour un Realm.
+  (`Authorization: mcToken`, TURN, `Signaling_SendClientMessage_v1_0`).
+  Legacy : `/ws/v1.0/signaling/{localId}`, messages plats
+  `{ Type, From, To, Message, MessageId }`, TURN envoyé par le serveur (Type 2),
+  offre avec candidats ICE inclus (pas de trickle). Le jeton des services doit
+  porter `mc-signaling-usewebsockets` (`treatmentOverrides`). Ne pas réutiliser
+  le signaling HTTP `/v1/join` pour un Realm.
 - Le jeton multiplayer vient de `MicrosoftAuth.multiplayerToken` (XSTS PlayFab →
   PlayFab → services Minecraft → `multiplayer/session/start`) et doit être lié à
   la **même** clé P-384 que la chaîne Mojang et le login.

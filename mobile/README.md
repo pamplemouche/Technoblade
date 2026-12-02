@@ -31,8 +31,10 @@ la seed dans le navigateur.
 3. Bouton **Jouer** : l'app demande à Mojang une chaîne d'identité signée, puis
    lit `GET /worlds/{id}/join`. Un Realm `DEFAULT` s'ouvre en RakNet ; un Realm
    `NETHERNET_JSONRPC` passe par le WebSocket de signaling Xbox (jeton des
-   services Minecraft + TURN). L'API Realms attend `XBL3.0 x=<user-hash>;<XSTS>`,
-   pas un `Bearer`.
+   services Minecraft + TURN). `NETHERNET` (legacy) utilise
+   `/ws/v1.0/signaling/{id}`, des messages JSON plats et une offre sans trickle ;
+   son jeton doit porter `mc-signaling-usewebsockets`. L'API Realms attend
+   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
 
 Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
 WebRTC natif : utilisez l'app iOS ou Android.

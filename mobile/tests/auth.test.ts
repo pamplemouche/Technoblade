@@ -231,9 +231,29 @@ describe('MicrosoftAuth — code d’appareil', () => {
     expect(playfab.XboxToken).toBe('XBL3.0 x=user-hash;xsts-token');
     const services = JSON.parse(calls.find((call) => call.path === '/services')!.body);
     expect(services.user).toEqual({ token: 'playfab-ticket', tokenType: 'PlayFab' });
+    expect(services.device.treatmentOverrides).toBeUndefined();
     const multiplayer = calls.find((call) => call.path === '/multiplayer')!;
     expect(multiplayer.headers.authorization).toBe('mc-token');
     expect(JSON.parse(multiplayer.body)).toEqual({ publicKey: 'PUBLIC-KEY' });
+  });
+
+  it('demande le traitement legacy du signaling Realms', async () => {
+    const { base, calls } = await serve((call) => {
+      if (call.path === '/xsts') return { status: 200, body: TOKENS.xsts };
+      if (call.path === '/playfab') return { status: 200, body: { data: { SessionTicket: 'playfab-ticket' } } };
+      if (call.path === '/services') {
+        return { status: 200, body: { result: { authorizationHeader: 'mc-token' } } };
+      }
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    await auth.bedrockServicesToken({ ...ACCOUNT, xblToken: 'xbl-token' }, {
+      treatments: ['mc-signaling-usewebsockets'],
+    });
+
+    const services = JSON.parse(calls.find((call) => call.path === '/services')!.body);
+    expect(services.device.treatmentOverrides).toEqual(['mc-signaling-usewebsockets']);
   });
 
   it('signale un jeton de rafraîchissement refusé', async () => {
@@ -329,23 +349,27 @@ describe('RealmsClient — Realms Bedrock', () => {
     });
   });
 
-  it('refuse un Realm servi en NetherNet, que RakNet ne sait pas joindre', async () => {
+  it('accepte un Realm servi en NetherNet legacy', async () => {
     const { base } = await serve((call) =>
       call.path === '/realms/worlds/1234/join'
-        ? { status: 200, body: { address: '00000000-0000-4000-8000-000000000000', networkProtocol: 'NETHERNET' } }
+        ? { status: 200, body: { address: '123456789', networkProtocol: 'NETHERNET' } }
         : undefined,
     );
     const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const realm = {
+      id: '1234',
+      name: 'Ferme du Blade',
+      state: 'OPEN',
+      playerCount: 0,
+      maxPlayers: 10,
+    };
 
-    await expect(
-      client.joinAddress(ACCOUNT, {
-        id: '1234',
-        name: 'Ferme du Blade',
-        state: 'OPEN',
-        playerCount: 0,
-        maxPlayers: 10,
-      }),
-    ).rejects.toThrow(/NETHERNET/);
+    await expect(client.join(ACCOUNT, realm)).resolves.toMatchObject({
+      protocol: 'NETHERNET',
+      networkId: '123456789',
+      signalProtocol: 'legacy',
+    });
+    await expect(client.joinAddress(ACCOUNT, realm)).rejects.toThrow(/NETHERNET/);
   });
 
   it('refuse de demander l’adresse d’un Realm fermé', async () => {

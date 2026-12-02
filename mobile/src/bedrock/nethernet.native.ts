@@ -5,7 +5,9 @@
  * Direct : `GET /v1/join` (détection) → offre SDP avec `a=identity` →
  * `POST /v1/join/{networkId}` → réponse SDP vérifiée → data channels.
  * Realms : `wss://signal.franchise.minecraft-services.net` → TURN → offre
- * `a=identity` → `CONNECTREQUEST` / `CONNECTRESPONSE` via JSON-RPC.
+ * `a=identity` → `CONNECTREQUEST` / `CONNECTRESPONSE`. Deux saveurs de signaling :
+ * JSON-RPC (`/messaging/connect`) et legacy (`/signaling/{id}`, messages plats,
+ * candidats ICE inclus dans l'offre).
  * Le jeu circule ensuite dans `ReliableDataChannel`, avec un en-tête d'un
  * octet qui compte les fragments restants.
  */
@@ -34,6 +36,12 @@ export class NetherNetClient implements NetherNetTransport {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private remoteSet = false;
   private pendingCandidates: any[] = [];
+  private legacyCredentials: any = null;
+  private legacyCredentialWaiters: Array<{
+    resolve: (value: any) => void;
+    reject: (error: Error) => void;
+    timer?: ReturnType<typeof setTimeout>;
+  }> = [];
 
   async connect(options: NetherNetOptions): Promise<NetherNetInfo> {
     return options.signaling === 'services' ? this.connectServices(options) : this.connectHttp(options);
@@ -127,6 +135,7 @@ export class NetherNetClient implements NetherNetTransport {
     this.queue = [];
     this.assembler.reset();
     this.pendingCandidates = [];
+    this.rejectLegacyCredentials(new Error('signaling NetherNet fermé'));
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
     try {
@@ -154,6 +163,8 @@ export class NetherNetClient implements NetherNetTransport {
     const localId = randomNetworkId();
     const connectionId = randomNetworkId();
     const protocol = options.signalProtocol ?? 'jsonrpc';
+    this.legacyCredentials = null;
+    this.legacyCredentialWaiters = [];
     const host = options.signalHost ?? 'signal.franchise.minecraft-services.net';
     const WebSocketImpl = (globalThis as any).WebSocket;
     if (!WebSocketImpl) throw new Error('NetherNet : WebSocket indisponible sur cette plateforme.');
@@ -165,7 +176,7 @@ export class NetherNetClient implements NetherNetTransport {
     const headers =
       protocol === 'jsonrpc'
         ? { Authorization: options.mcToken, 'session-id': randomUuid(), 'request-id': randomUuid() }
-        : { Authorization: options.mcToken, 'session-id': localId, 'request-id': String(Date.now()) };
+        : { Authorization: options.mcToken, 'session-id': localId, 'request-id': randomUuid() };
     const ws = new WebSocketImpl(url, null, { headers });
     this.ws = ws;
 
@@ -178,14 +189,23 @@ export class NetherNetClient implements NetherNetTransport {
       ws.onopen = () => {
         this.pingTimer = setInterval(() => {
           if (ws.readyState === 1) {
-            ws.send(JSON.stringify({ jsonrpc: '2.0', id: randomUuid(), method: 'System_Ping_v1_0', params: [] }));
+            ws.send(
+              protocol === 'legacy'
+                ? JSON.stringify({ Type: 0 })
+                : JSON.stringify({ jsonrpc: '2.0', id: randomUuid(), method: 'System_Ping_v1_0', params: [] }),
+            );
           }
-        }, 5_000);
+        }, protocol === 'legacy' ? 2_000 : 5_000);
         this.startServicesPeer(options, ws, pending, localId, remoteId, connectionId, protocol, resolve, reject, finish);
       };
       ws.onmessage = (event: { data: unknown }) => {
         try {
-          this.handleServicesMessage(String(event.data), ws, pending, remoteId, connectionId, protocol, failConnect);
+          const message = JSON.parse(String(event.data));
+          if (protocol === 'legacy') {
+            this.handleLegacyMessage(message, ws, pending, remoteId, connectionId, failConnect);
+          } else {
+            this.handleServicesMessage(message, ws, pending, remoteId, connectionId, protocol, failConnect);
+          }
         } catch (error) {
           failConnect(error instanceof Error ? error : new Error('message de signaling illisible'));
         }
@@ -227,7 +247,10 @@ export class NetherNetClient implements NetherNetTransport {
     finish: () => void,
   ): Promise<void> {
     try {
-      const turn = await this.rpc(ws, pending, 'Signaling_TurnAuth_v1_0', {});
+      const turn =
+        protocol === 'legacy'
+          ? await this.waitLegacyCredentials()
+          : await this.rpc(ws, pending, 'Signaling_TurnAuth_v1_0', {});
       const iceServers = parseTurnServers(turn);
       const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
       this.pc = pc;
@@ -256,7 +279,9 @@ export class NetherNetClient implements NetherNetTransport {
         rejectOpen(new Error('NetherNet : erreur de data channel'));
       };
       (pc as any).onicecandidate = (event: any) => {
-        if (event?.candidate?.candidate) {
+        // Les Realms legacy ne transportent pas les candidats après l'offre :
+        // ils sont déjà inclus dans le SDP grâce à l'attente ci-dessous.
+        if (protocol !== 'legacy' && event?.candidate?.candidate) {
           this.sendServicesSignal(ws, protocol, localId, remoteId, 'CANDIDATEADD', connectionId, event.candidate.candidate);
         }
       };
@@ -269,6 +294,7 @@ export class NetherNetClient implements NetherNetTransport {
       });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      if (protocol === 'legacy') await waitForIce(pc);
       const local = pc.localDescription?.sdp ?? String((offer as any)?.sdp ?? '');
       if (!local) throw new Error('NetherNet : offre SDP absente');
       this.sendServicesSignal(
@@ -310,8 +336,115 @@ export class NetherNetClient implements NetherNetTransport {
     ws.send(encodeServicesSignal(protocol, localId, remoteId, type, connectionId, data, randomUuid(), randomUuid()));
   }
 
+  /**
+   * Signaling Realms legacy (`NETHERNET`, `ConnectionType` 3) : messages JSON
+   * plats `{ Type, From, To, Message, MessageId }`. Le serveur envoie d'abord
+   * les identifiants TURN (Type 2), puis les signaux WebRTC (Type 1).
+   */
+  private handleLegacyMessage(
+    message: any,
+    ws: any,
+    pending: Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>,
+    remoteId: string,
+    connectionId: string,
+    fail: (error: Error) => void,
+  ): void {
+    const type = Number(message?.Type);
+    if (type === 2) {
+      if (String(message.From) !== 'Server') return;
+      let credentials = message.Message;
+      if (typeof credentials === 'string') {
+        try {
+          credentials = JSON.parse(credentials);
+        } catch {
+          fail(new Error('NetherNet legacy : identifiants TURN illisibles.'));
+          return;
+        }
+      }
+      this.deliverLegacyCredentials(credentials);
+      return;
+    }
+    if (type === 1) {
+      this.handleServicesSignal(
+        String(message.Message ?? ''),
+        ws,
+        pending,
+        remoteId,
+        connectionId,
+        'legacy',
+        fail,
+      );
+      return;
+    }
+    if (type === 0) {
+      // Type 0 sert aussi de ping dans le protocole historique : un message
+      // vide doit être renvoyé, pas traité comme une erreur.
+      const raw = String(message.Message ?? '');
+      if (!raw) {
+        ws.send(JSON.stringify({ Type: 0 }));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.Code !== undefined || parsed?.Message !== undefined) {
+          fail(new Error(`NetherNet legacy : signaling refusé (${parsed.Code ?? ''} ${parsed.Message ?? ''}).`));
+          return;
+        }
+      } catch {
+        // Message brut non JSON : on le considère comme un ping.
+      }
+      ws.send(JSON.stringify({ Type: 0 }));
+      return;
+    }
+    if (type === 4) {
+      const id = String(message.MessageId ?? '');
+      const request = id ? pending.get(id) : undefined;
+      if (request) {
+        pending.delete(id);
+        clearTimeout(request.timer);
+        request.resolve(message);
+      }
+    }
+  }
+
+  private waitLegacyCredentials(timeoutMs = 10_000): Promise<any> {
+    if (this.legacyCredentials !== null) return Promise.resolve(this.legacyCredentials);
+    return new Promise((resolve, reject) => {
+      const waiter: {
+        resolve: (value: any) => void;
+        reject: (error: Error) => void;
+        timer?: ReturnType<typeof setTimeout>;
+      } = {
+        resolve: (value) => {
+          if (waiter.timer) clearTimeout(waiter.timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          if (waiter.timer) clearTimeout(waiter.timer);
+          reject(error);
+        },
+      };
+      waiter.timer = setTimeout(() => {
+        this.legacyCredentialWaiters = this.legacyCredentialWaiters.filter((item) => item !== waiter);
+        waiter.reject(new Error('NetherNet legacy : identifiants TURN non reçus.'));
+      }, timeoutMs);
+      this.legacyCredentialWaiters.push(waiter);
+    });
+  }
+
+  private deliverLegacyCredentials(credentials: any): void {
+    this.legacyCredentials = credentials;
+    const waiters = this.legacyCredentialWaiters.splice(0);
+    for (const waiter of waiters) waiter.resolve(credentials);
+  }
+
+  private rejectLegacyCredentials(error: Error): void {
+    const waiters = this.legacyCredentialWaiters.splice(0);
+    for (const waiter of waiters) waiter.reject(error);
+  }
+
   private handleServicesMessage(
-    raw: string,
+    message: any,
     ws: any,
     pending: Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>,
     remoteId: string,
@@ -319,12 +452,6 @@ export class NetherNetClient implements NetherNetTransport {
     protocol: 'jsonrpc' | 'legacy',
     fail: (error: Error) => void,
   ): void {
-    let message: any;
-    try {
-      message = JSON.parse(raw);
-    } catch {
-      return;
-    }
     if (message?.id !== undefined && pending.has(String(message.id))) {
       const request = pending.get(String(message.id))!;
       pending.delete(String(message.id));
@@ -473,16 +600,39 @@ function toBytes(data: unknown): Uint8Array {
   return new Uint8Array(0);
 }
 
-function parseTurnServers(result: any): { urls: string | string[]; username?: string; credential?: string }[] {
+function parseTurnServers(result: any): { urls: string; username?: string; credential?: string }[] {
   const servers = result?.TurnAuthServers ?? result?.turnAuthServers ?? [];
   if (!Array.isArray(servers)) return [];
-  return servers
-    .map((server: any) => ({
-      urls: server?.Urls ?? server?.urls,
-      username: server?.Username ?? server?.username,
-      credential: server?.Password ?? server?.password,
-    }))
-    .filter((server: any) => server.urls);
+  const iceServers: { urls: string; username?: string; credential?: string }[] = [];
+  for (const server of servers) {
+    const rawUrls = server?.Urls ?? server?.urls;
+    const urls = Array.isArray(rawUrls) ? rawUrls : rawUrls ? [rawUrls] : [];
+    const username = server?.Username ?? server?.username;
+    const credential = server?.Password ?? server?.password ?? server?.Credential ?? server?.credential;
+    for (const rawUrl of urls) {
+      for (const url of expandTurnUrls(String(rawUrl))) {
+        iceServers.push({ urls: url, username, credential });
+      }
+    }
+  }
+  return iceServers;
+}
+
+/** Ajoute les variantes TCP/TLS que le client Bedrock essaie sur un TURN UDP. */
+function expandTurnUrls(rawUrl: string): string[] {
+  const url = rawUrl.trim();
+  if (!/^turns?:(?:\/\/)?/i.test(url)) return url ? [url] : [];
+  const variants = [url];
+  const tcp = /[?&]transport=/i.test(url)
+    ? url.replace(/([?&]transport=)[^&]*/i, '$1tcp')
+    : `${url}${url.includes('?') ? '&' : '?'}transport=tcp`;
+  if (!variants.includes(tcp)) variants.push(tcp);
+  if (/^turn:(?:\/\/)?/i.test(url)) {
+    const host = url.replace(/^turn:(?:\/\/)?/i, '').split(/[:?]/)[0];
+    const tls = `turns:${host}:5349?transport=tcp`;
+    if (!variants.includes(tls)) variants.push(tls);
+  }
+  return variants;
 }
 
 function randomUuid(): string {

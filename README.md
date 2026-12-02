@@ -90,7 +90,10 @@ Quatre étapes, toutes dans le téléphone :
 4. **RakNet ou NetherNet + login** selon `networkProtocol` de
    `GET /worlds/{id}/join` : la chaîne remplace le jeton auto-signé, le jeton de
    données reste signé par la clé présentée à l'étape 3. Un Realm
-   `NETHERNET_JSONRPC` utilise le WebSocket de signaling Xbox et TURN.
+   `NETHERNET_JSONRPC` utilise le WebSocket de signaling Xbox et TURN ;
+   `NETHERNET` (legacy) utilise `/ws/v1.0/signaling/{id}` et des messages JSON
+   plats. Les deux demandent un compte Microsoft et le traitement
+   `mc-signaling-usewebsockets` pour le legacy.
 
 Un serveur **direct** est détecté automatiquement : RakNet (UDP) d'abord, puis
 NetherNet (WebRTC, Bedrock 26.60+) via `GET /v1/join`. NetherNet exige le jeton

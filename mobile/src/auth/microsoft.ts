@@ -220,7 +220,11 @@ export class MicrosoftAuth {
    * `/multiplayer/session/start`. Ce jeton est le `token` de l'assertion SDP
    * `a=identity` ; sans lui, un serveur 26.60+ refuse l'offre.
    */
-  async multiplayerToken(account: Account, publicKey: string, options: { version?: string } = {}): Promise<string> {
+  async multiplayerToken(
+    account: Account,
+    publicKey: string,
+    options: { version?: string; treatments?: string[] } = {},
+  ): Promise<string> {
     return this.signedMultiplayerToken(await this.bedrockServicesToken(account, options), publicKey);
   }
 
@@ -247,7 +251,10 @@ export class MicrosoftAuth {
   }
 
   /** Jeton des services Bedrock, utilisé par le signaling NetherNet des Realms. */
-  async bedrockServicesToken(account: Account, options: { version?: string } = {}): Promise<string> {
+  async bedrockServicesToken(
+    account: Account,
+    options: { version?: string; treatments?: string[] } = {},
+  ): Promise<string> {
     const ticket = await this.playfabTicket(account);
     const session = await this.postJson(this.endpoints.servicesSession, {
       device: {
@@ -258,6 +265,7 @@ export class MicrosoftAuth {
         platform: 'Windows10',
         playFabTitleId: '20CA2',
         storePlatform: 'uwp.store',
+        ...(options.treatments?.length ? { treatmentOverrides: options.treatments } : {}),
         type: 'Windows10',
       },
       user: { token: ticket, tokenType: 'PlayFab' },

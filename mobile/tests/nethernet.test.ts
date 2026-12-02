@@ -169,6 +169,25 @@ describe('signaling services NetherNet', () => {
     expect(inner.params.message).toBe('CONNECTREQUEST 333 v=0');
   });
 
+  it('encode le signaling Realms legacy avec son MessageId', () => {
+    const raw = encodeServicesSignal(
+      'legacy',
+      '111',
+      '222',
+      'CONNECTREQUEST',
+      '333',
+      'v=0',
+      'request-id',
+      'message-id',
+    );
+    expect(JSON.parse(raw)).toEqual({
+      Type: 1,
+      To: '222',
+      Message: 'CONNECTREQUEST 333 v=0',
+      MessageId: 'message-id',
+    });
+  });
+
   it('relit un lot de signaux reçus', () => {
     const inner = JSON.stringify({
       jsonrpc: '2.0',

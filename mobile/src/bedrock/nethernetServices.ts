@@ -2,8 +2,9 @@
  * Encodage du signaling Xbox/Realms de NetherNet.
  *
  * Le JSON-RPC imbrique le signal WebRTC (`TYPE <connectionId> <data>`) dans
- * `Signaling_SendClientMessage_v1_0`. Le protocole legacy n'est conservé que
- * pour les vieux Realms ; les Realms actuels utilisent `NETHERNET_JSONRPC`.
+ * `Signaling_SendClientMessage_v1_0`. Le protocole legacy (`NETHERNET`) utilise
+ * des messages JSON plats `{ Type, From, To, Message, MessageId }` ; les
+ * Realms actuels utilisent `NETHERNET_JSONRPC`.
  */
 
 export type NetherNetSignalProtocol = 'jsonrpc' | 'legacy';
@@ -35,7 +36,7 @@ export function encodeServicesSignal(
       },
     });
   }
-  return JSON.stringify({ Type: 1, To: remoteId, Message: signal });
+  return JSON.stringify({ Type: 1, To: remoteId, Message: signal, MessageId: messageId });
 }
 
 export interface ServicesSignal {

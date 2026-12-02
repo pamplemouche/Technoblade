@@ -161,7 +161,13 @@ export class RealmsClient {
       };
     }
     if (protocol === 'NETHERNET') {
-      throw new RealmsError('address', `Le Realm « ${realm.name} » utilise NETHERNET (signaling legacy), non supporté.`);
+      if (!body.address) throw new RealmsError('address', 'Realm NetherNet legacy sans identifiant de pair.');
+      return {
+        protocol,
+        networkId: body.address,
+        signalHost: undefined,
+        signalProtocol: 'legacy',
+      };
     }
     if (protocol !== 'DEFAULT') {
       throw new RealmsError('address', `Le Realm « ${realm.name} » utilise ${protocol} ; transport inconnu.`);
