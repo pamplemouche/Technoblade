@@ -106,7 +106,7 @@ export function pingBedrockServer(
   return new Promise<BedrockServerInfo>((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.onMessage(() => undefined);
-      reject(new Error(`Aucune réponse de ${host}:${port} (UDP bloqué ou serveur hors ligne).`));
+      reject(new Error(`Aucune réponse de ${host}:${port} en RakNet (UDP bloqué ou serveur hors ligne). Depuis Bedrock 26.60, un serveur NetherNet ne répond plus en RakNet.`));
     }, timeoutMs);
 
     socket.onMessage((message) => {

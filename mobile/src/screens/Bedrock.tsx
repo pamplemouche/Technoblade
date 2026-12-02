@@ -428,7 +428,8 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         </View>
         <Body muted>
           Connexion directe à une adresse hôte:port : LAN, serveur dédié ou monde hors ligne.
-          Aucun compte Microsoft n'est nécessaire.
+          Aucun compte Microsoft n'est nécessaire. Ce client parle RakNet ; un serveur
+          Bedrock 26.60+ en NetherNet ne répondra pas en UDP.
         </Body>
         <View style={styles.serverRow}>
           <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="192.168.1.20:19132" />
