@@ -57,6 +57,25 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   indices dans une section est `(x << 8) | (z << 4) | y`, les indices sont tassés
   en partant du bit 0 de chaque mot de 32 bits, et une palette dont le compte est
   ≤ 0 contient des identifiants « runtime » et non des noms NBT.
+- **Transport** : `BedrockClient.connect` détecte RakNet puis NetherNet
+  (`transport: 'auto'`). RakNet = ping UDP ; NetherNet = `GET /v1/join` en TCP.
+  Ne pas supprimer la détection : Bedrock 26.60+ ne répond plus en RakNet.
+- **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
+  channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
+  nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +
+  JWS ES384 des empreintes DTLS) ; la réponse du serveur est vérifiée avant
+  `setRemoteDescription`, puis `a=identity` est retiré du SDP.
+- **Realms NetherNet** : `RealmsClient.join()` renvoie `NETHERNET_JSONRPC` avec
+  `networkId` ; le signaling passe par
+  `wss://signal.franchise.minecraft-services.net/ws/v1.0/messaging/connect`
+  (`Authorization: mcToken`, TURN, JSON-RPC `Signaling_SendClientMessage_v1_0`).
+  Ne pas réutiliser le signaling HTTP `/v1/join` pour un Realm.
+- Le jeton multiplayer vient de `MicrosoftAuth.multiplayerToken` (XSTS PlayFab →
+  PlayFab → services Minecraft → `multiplayer/session/start`) et doit être lié à
+  la **même** clé P-384 que la chaîne Mojang et le login.
+- `nethernet.ts` est le repli web/tests : ne pas y importer
+  `react-native-webrtc` (Metro web casserait). Le module natif exige une
+  development build, pas Expo Go.
 - Toujours demander `request_chunk_radius` après `player_spawn` : sans lui, la
   plupart des serveurs n'envoient aucun `level_chunk`.
 - Sections uniformes compactées (`single`), sinon un rayon de 5 chunks coûte des

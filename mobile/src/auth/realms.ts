@@ -9,7 +9,7 @@
 
 import { Account, DEFAULT_ENDPOINTS } from './microsoft';
 
-export const REALMS_CLIENT_VERSION = '1.21.1';
+export const REALMS_CLIENT_VERSION = '1.26.60';
 
 export interface Realm {
   id: string;
@@ -18,6 +18,15 @@ export interface Realm {
   playerCount: number;
   maxPlayers: number;
   address?: string;
+}
+
+export interface RealmsJoin {
+  protocol: 'DEFAULT' | 'NETHERNET_JSONRPC' | 'NETHERNET';
+  address?: string;
+  /** Identifiant du pair NetherNet (le champ `address` de l'API). */
+  networkId?: string;
+  signalHost?: string;
+  signalProtocol?: 'jsonrpc' | 'legacy';
 }
 
 export class RealmsError extends Error {
@@ -98,7 +107,20 @@ export class RealmsClient {
    * on affiche l'erreur plutôt que d'inventer une adresse.
    */
   async joinAddress(account: Account, realm: Realm): Promise<string> {
-    if (realm.address && realm.address.length > 0) return realm.address;
+    const join = await this.join(account, realm);
+    if (join.protocol !== 'DEFAULT') {
+      throw new RealmsError(
+        'address',
+        `Le Realm « ${realm.name} » utilise ${join.protocol} ; utilisez la connexion NetherNet.`,
+      );
+    }
+    if (join.address) return join.address;
+    throw new RealmsError('address', 'Réponse de jointure sans adresse.');
+  }
+
+  /** Décrit la connexion d'un Realm : RakNet (DEFAULT) ou NetherNet. */
+  async join(account: Account, realm: Realm): Promise<RealmsJoin> {
+    if (realm.address && realm.address.length > 0) return { protocol: 'DEFAULT', address: realm.address };
     if (!RealmsClient.isJoinable(realm)) {
       throw new RealmsError('address', `Realm « ${realm.name} » fermé (état ${realm.state}).`);
     }
@@ -114,21 +136,38 @@ export class RealmsClient {
     if (!response.ok) {
       throw new RealmsError('address', `Adresse du Realm indisponible (${response.status}) : ${text.slice(0, 160)}`);
     }
-    let body: { address?: string; host?: string; port?: number; networkProtocol?: string };
+    let body: {
+      address?: string;
+      host?: string;
+      port?: number;
+      networkProtocol?: string;
+      sessionRegionData?: { regionName?: string };
+    };
     try {
       body = JSON.parse(text);
     } catch {
       throw new RealmsError('malformed', 'réponse de jointure illisible');
     }
-    const protocol = body.networkProtocol ?? 'DEFAULT';
-    if (protocol !== 'DEFAULT') {
-      throw new RealmsError(
-        'address',
-        `Le Realm « ${realm.name} » utilise ${protocol} ; ce client ne sait se connecter qu’en RakNet (DEFAULT).`
-      );
+    const protocol = String(body.networkProtocol ?? 'DEFAULT').toUpperCase();
+    if (protocol === 'NETHERNET_JSONRPC') {
+      if (!body.address) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
+      return {
+        protocol,
+        networkId: body.address,
+        // La plupart des régions n'ont pas d'hôte `signal-<région>` : le
+        // signaling global évite un WebSocket qui ne résout jamais.
+        signalHost: undefined,
+        signalProtocol: 'jsonrpc',
+      };
     }
-    if (body.address) return body.address;
-    if (body.host) return body.port ? `${body.host}:${body.port}` : body.host;
+    if (protocol === 'NETHERNET') {
+      throw new RealmsError('address', `Le Realm « ${realm.name} » utilise NETHERNET (signaling legacy), non supporté.`);
+    }
+    if (protocol !== 'DEFAULT') {
+      throw new RealmsError('address', `Le Realm « ${realm.name} » utilise ${protocol} ; transport inconnu.`);
+    }
+    if (body.address) return { protocol: 'DEFAULT', address: body.address };
+    if (body.host) return { protocol: 'DEFAULT', address: body.port ? `${body.host}:${body.port}` : body.host };
     throw new RealmsError('address', 'Réponse de jointure sans adresse.');
   }
 }

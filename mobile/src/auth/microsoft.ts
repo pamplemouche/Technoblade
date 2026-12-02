@@ -21,6 +21,10 @@ export interface AuthEndpoints {
   xboxUserAuth: string;
   xsts: string;
   realmsBase: string;
+  playfabLogin: string;
+  playfabRelyingParty: string;
+  servicesSession: string;
+  multiplayerSession: string;
 }
 
 export const MINECRAFT_CLIENT_ID = '00000000402b5328';
@@ -31,7 +35,14 @@ export const DEFAULT_ENDPOINTS: AuthEndpoints = {
   xboxUserAuth: 'https://user.auth.xboxlive.com/user/authenticate',
   xsts: 'https://xsts.auth.xboxlive.com/xsts/authorize',
   realmsBase: 'https://pocket.realms.minecraft.net',
+  playfabLogin: 'https://20ca2.playfabapi.com/Client/LoginWithXbox',
+  playfabRelyingParty: 'https://b980a380.minecraft.playfabapi.com/',
+  servicesSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/session/start',
+  multiplayerSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/multiplayer/session/start',
 };
+
+/** Domaine annoncé dans l'assertion NetherNet du client. */
+export const NETHERNET_IDP_DOMAIN = 'https://authorization.franchise.minecraft-services.net';
 
 /** Portée Xbox Live des Realms Bedrock, identique à celle du serveur Swift. */
 export const BEDROCK_SCOPE = 'service::user.auth.xboxlive.com::MBI_SSL';
@@ -203,6 +214,104 @@ export class MicrosoftAuth {
   }
 
   /**
+   * Jeton multiplayer NetherNet, lié à la clé publique P-384 du client.
+   *
+   * Chaîne : XSTS PlayFab → session PlayFab → jeton des services Minecraft →
+   * `/multiplayer/session/start`. Ce jeton est le `token` de l'assertion SDP
+   * `a=identity` ; sans lui, un serveur 26.60+ refuse l'offre.
+   */
+  async multiplayerToken(account: Account, publicKey: string, options: { version?: string } = {}): Promise<string> {
+    return this.signedMultiplayerToken(await this.bedrockServicesToken(account, options), publicKey);
+  }
+
+  /** Signe le jeton multiplayer avec un jeton de services déjà obtenu. */
+  async signedMultiplayerToken(mcToken: string, publicKey: string): Promise<string> {
+    const response = await this.fetchImpl(this.endpoints.multiplayerSession, {
+      method: 'POST',
+      headers: {
+        accept: '*/*',
+        authorization: mcToken,
+        'content-type': 'application/json',
+        'user-agent': 'libhttpclient/1.0.0.0',
+      },
+      body: JSON.stringify({ publicKey }),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new AuthError('server', `Jeton multiplayer refusé (${response.status}) : ${text.slice(0, 160)}`);
+    }
+    const body = parseJson(text);
+    const token = body?.result?.signedToken ?? body?.signedToken;
+    if (!token) throw new AuthError('malformed', 'Jeton multiplayer absent de la réponse.');
+    return String(token);
+  }
+
+  /** Jeton des services Bedrock, utilisé par le signaling NetherNet des Realms. */
+  async bedrockServicesToken(account: Account, options: { version?: string } = {}): Promise<string> {
+    const ticket = await this.playfabTicket(account);
+    const session = await this.postJson(this.endpoints.servicesSession, {
+      device: {
+        applicationType: 'MinecraftPE',
+        gameVersion: options.version ?? '1.26.60',
+        id: randomUuid(),
+        memory: String(8 * 1024 * 1024 * 1024),
+        platform: 'Windows10',
+        playFabTitleId: '20CA2',
+        storePlatform: 'uwp.store',
+        type: 'Windows10',
+      },
+      user: { token: ticket, tokenType: 'PlayFab' },
+    });
+    const mcToken = session?.result?.authorizationHeader;
+    if (!mcToken) throw new AuthError('server', 'Les services Minecraft n’ont pas renvoyé de jeton de session.');
+    return String(mcToken);
+  }
+
+  private async playfabTicket(account: Account): Promise<string> {
+    const xsts = await this.xstsFor(this.endpoints.playfabRelyingParty, account);
+    const playfab = await this.postJson(this.endpoints.playfabLogin, {
+      CreateAccount: true,
+      EncryptedRequest: null,
+      InfoRequestParameters: {
+        GetCharacterInventories: false,
+        GetCharacterList: false,
+        GetPlayerProfile: true,
+        GetPlayerStatistics: false,
+        GetTitleData: false,
+        GetUserAccountInfo: true,
+        GetUserData: false,
+        GetUserInventory: false,
+        GetUserReadOnlyData: false,
+        GetUserVirtualCurrency: false,
+        PlayerStatisticNames: null,
+        ProfileConstraints: null,
+        TitleDataKeys: null,
+        UserDataKeys: null,
+        UserReadOnlyDataKeys: null,
+      },
+      PlayerSecret: null,
+      TitleId: '20CA2',
+      XboxToken: `XBL3.0 x=${xsts.userHash};${xsts.token}`,
+    });
+    const ticket = playfab?.data?.SessionTicket ?? playfab?.SessionTicket;
+    if (!ticket) throw new AuthError('server', 'PlayFab n’a pas renvoyé de SessionTicket.');
+    return String(ticket);
+  }
+
+  private async postJson(url: string, payload: Record<string, unknown>): Promise<Record<string, any> | null> {
+    const response = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new AuthError('server', `${hostOf(url)} ${response.status} : ${text.slice(0, 160)}`);
+    }
+    return parseJson(text);
+  }
+
+  /**
    * Jeton XSTS pour une autre audience. Bedrock en demande deux : les Realms
    * (`pocket.realms`) pour l'API, et `multiplayer.minecraft.net` pour se faire
    * signer une chaîne d'identité et rejoindre le monde.
@@ -311,6 +420,13 @@ function microsoftError(status: number, text: string): string {
     return 'Microsoft ne reconnaît pas cette application (AADSTS700016) : la demande de code doit partir de Live Connect.';
   }
   return detail ? `Microsoft ${status} : ${detail.slice(0, 200)}` : `Microsoft ${status}`;
+}
+
+function randomUuid(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
+    const value = Math.floor(Math.random() * 16);
+    return (char === 'x' ? value : (value & 0x3) | 0x8).toString(16);
+  });
 }
 
 function form(fields: Record<string, string>): string {

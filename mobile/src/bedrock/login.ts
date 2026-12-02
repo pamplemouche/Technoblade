@@ -34,6 +34,8 @@ export interface LoginOptions {
    * ligne : le client signe alors lui-même son jeton d'identité.
    */
   chain?: string[];
+  /** Jeton multiplayer des services Minecraft, requis par NetherNet (1.21.90+). */
+  multiplayerToken?: string;
 }
 
 const TITLE_ID = '89692877';
@@ -110,7 +112,11 @@ export function buildLoginPacket(options: LoginOptions): LoginPacket {
     options.chain && options.chain.length > 0 ? options.chain : [buildIdentityChain(options)];
 
   const encodedChain = usesNewIdentityFields(options.protocolVersion)
-    ? JSON.stringify({ Certificate: JSON.stringify({ chain }), AuthenticationType: 2, Token: '' })
+    ? JSON.stringify({
+        Certificate: JSON.stringify({ chain }),
+        AuthenticationType: options.chain && options.chain.length > 0 ? 0 : 2,
+        Token: options.multiplayerToken ?? '',
+      })
     : JSON.stringify({ chain });
 
   return { protocol_version: options.protocolVersion, tokens: { identity: encodedChain, client } };

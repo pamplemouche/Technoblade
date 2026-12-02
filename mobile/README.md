@@ -29,12 +29,13 @@ la seed dans le navigateur.
    à saisir sur la page Microsoft. Aucun mot de passe ne passe par l'app.
 2. Bouton **Charger** : la liste des Realms du compte s'affiche.
 3. Bouton **Jouer** : l'app demande à Mojang une chaîne d'identité signée, puis
-   ouvre la session RakNet sur l'adresse donnée par `GET /worlds/{id}/join`.
-   L'API Realms attend `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
+   lit `GET /worlds/{id}/join`. Un Realm `DEFAULT` s'ouvre en RakNet ; un Realm
+   `NETHERNET_JSONRPC` passe par le WebSocket de signaling Xbox (jeton des
+   services Minecraft + TURN). L'API Realms attend `XBL3.0 x=<user-hash>;<XSTS>`,
+   pas un `Bearer`.
 
-Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP : utilisez
-l'app iOS ou Android. Pour un serveur direct, vérifiez que c'est bien un serveur
-**Bedrock** (UDP, souvent 19132) et que le téléphone est sur le même réseau.
+Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
+WebRTC natif : utilisez l'app iOS ou Android.
 
 Détail des jetons : `src/auth/microsoft.ts` (code d'appareil, Xbox Live, XSTS
 deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
@@ -42,10 +43,25 @@ deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
 de données du login : `src/screens/Bedrock.tsx` génère la paire **avant** l'appel
 et la transmet au client.
 
-### Un serveur hors ligne
+### Un serveur direct (RakNet ou NetherNet)
 
-Section **Serveur** de l'onglet Bedrock : `hôte:port`. Le serveur doit
-être en `online-mode=false` ; le client signe alors lui-même son identité.
+Section **Serveur** de l'onglet Bedrock : `hôte:port`. Le transport est détecté
+automatiquement :
+
+1. **RakNet** (UDP, souvent 19132) : ping `Unconnected Ping`, puis session
+   habituelle. Un serveur `online-mode=false` accepte l'identité auto-signée.
+2. **NetherNet** (Bedrock 26.60+, WebRTC) : si RakNet ne répond pas, le client
+   sonde `GET /v1/join`. Une réponse 2xx confirme NetherNet ; il faut alors un
+   compte Microsoft, car l'offre SDP porte une assertion `a=identity` signée par
+   le jeton multiplayer des services Minecraft. La réponse du serveur est
+   vérifiée (JWT ES384 + empreintes DTLS) avant d'être donnée à WebRTC.
+   En HTTP simple, l'app demande une confirmation de l'empreinte (TOFU).
+
+NetherNet utilise `react-native-webrtc` : il faut une **development build**
+(`npx expo run:ios` / `npx expo run:android`), pas Expo Go. Le plugin
+`@config-plugins/react-native-webrtc` est déclaré dans `app.json`.
+
+Le transport retenu est affiché dans la session (`RakNet` ou `NetherNet`).
 
 ## Le cerveau
 

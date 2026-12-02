@@ -59,6 +59,10 @@ function endpointsFor(base: string) {
     xboxUserAuth: `${base}/xbl`,
     xsts: `${base}/xsts`,
     realmsBase: `${base}/realms`,
+    playfabLogin: `${base}/playfab`,
+    playfabRelyingParty: `${base}/playfab-rp/`,
+    servicesSession: `${base}/services`,
+    multiplayerSession: `${base}/multiplayer`,
   };
 }
 
@@ -206,6 +210,32 @@ describe('MicrosoftAuth — code d’appareil', () => {
     expect(form.get('refresh_token')).toBe('refresh-1');
   });
 
+  it('obtient le jeton multiplayer NetherNet lié à la clé publique', async () => {
+    const { base, calls } = await serve((call) => {
+      if (call.path === '/xsts') return { status: 200, body: TOKENS.xsts };
+      if (call.path === '/playfab') return { status: 200, body: { data: { SessionTicket: 'playfab-ticket' } } };
+      if (call.path === '/services') {
+        return { status: 200, body: { result: { authorizationHeader: 'mc-token' } } };
+      }
+      if (call.path === '/multiplayer') return { status: 200, body: { result: { signedToken: 'signed-token' } } };
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const token = await auth.multiplayerToken({ ...ACCOUNT, xblToken: 'xbl-token' }, 'PUBLIC-KEY');
+
+    expect(token).toBe('signed-token');
+    const xsts = JSON.parse(calls.find((call) => call.path === '/xsts')!.body);
+    expect(xsts.RelyingParty).toBe(`${base}/playfab-rp/`);
+    const playfab = JSON.parse(calls.find((call) => call.path === '/playfab')!.body);
+    expect(playfab.XboxToken).toBe('XBL3.0 x=user-hash;xsts-token');
+    const services = JSON.parse(calls.find((call) => call.path === '/services')!.body);
+    expect(services.user).toEqual({ token: 'playfab-ticket', tokenType: 'PlayFab' });
+    const multiplayer = calls.find((call) => call.path === '/multiplayer')!;
+    expect(multiplayer.headers.authorization).toBe('mc-token');
+    expect(JSON.parse(multiplayer.body)).toEqual({ publicKey: 'PUBLIC-KEY' });
+  });
+
   it('signale un jeton de rafraîchissement refusé', async () => {
     const { base } = await serve((call) =>
       call.path === '/token' ? { status: 400, body: { error: 'invalid_grant' } } : undefined,
@@ -248,7 +278,7 @@ describe('RealmsClient — Realms Bedrock', () => {
       { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10, address: undefined },
     ]);
     expect(calls[0].headers.authorization).toBe('XBL3.0 x=user-hash;xsts-token');
-    expect(calls[0].headers['client-version']).toBe('1.21.1');
+    expect(calls[0].headers['client-version']).toBe('1.26.60');
   });
 
   it('résout l’adresse d’un Realm ouvert', async () => {
@@ -267,6 +297,36 @@ describe('RealmsClient — Realms Bedrock', () => {
 
     expect(address).toBe('51.79.1.2:19132');
     expect(calls[0].method).toBe('GET');
+  });
+
+  it('décrit un Realm NetherNet sans le confondre avec RakNet', async () => {
+    const { base } = await serve((call) =>
+      call.path === '/realms/worlds/1234/join'
+        ? {
+            status: 200,
+            body: {
+              address: '00000000-0000-4000-8000-000000000000',
+              networkProtocol: 'NETHERNET_JSONRPC',
+              sessionRegionData: { regionName: 'eu-west' },
+            },
+          }
+        : undefined,
+    );
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    const join = await client.join(ACCOUNT, {
+      id: '1234',
+      name: 'Ferme du Blade',
+      state: 'OPEN',
+      playerCount: 0,
+      maxPlayers: 10,
+    });
+
+    expect(join).toMatchObject({
+      protocol: 'NETHERNET_JSONRPC',
+      networkId: '00000000-0000-4000-8000-000000000000',
+      signalProtocol: 'jsonrpc',
+    });
   });
 
   it('refuse un Realm servi en NetherNet, que RakNet ne sait pas joindre', async () => {
