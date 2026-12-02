@@ -133,6 +133,9 @@ export const BUNDLED_VERSIONS: VersionSchema[] = [
   { version: '1.26.60', protocolVersion: 2225, types: repairSchema((schema12660 as any).types) },
 ];
 
+/** Version la plus récente embarquée, utilisée quand un Realm ne l'annonce pas. */
+export const LATEST_PROTOCOL_VERSION = BUNDLED_VERSIONS[BUNDLED_VERSIONS.length - 1].protocolVersion;
+
 /** Version embarquée la plus proche du protocole annoncé par le serveur. */
 export function schemaForProtocol(protocolVersion: number): VersionSchema {
   const sorted = [...BUNDLED_VERSIONS].sort((left, right) => left.protocolVersion - right.protocolVersion);

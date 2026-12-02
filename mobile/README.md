@@ -29,7 +29,15 @@ la seed dans le navigateur.
    à saisir sur la page Microsoft. Aucun mot de passe ne passe par l'app.
 2. Bouton **Charger** : la liste des Realms du compte s'affiche.
 3. Bouton **Jouer** : l'app demande à Mojang une chaîne d'identité signée, puis
-   ouvre la session RakNet sur l'adresse donnée par l'API Realms.
+   lit `GET /worlds/{id}/join`. Un Realm `DEFAULT` s'ouvre en RakNet ; un Realm
+   `NETHERNET_JSONRPC` passe par le WebSocket de signaling Xbox (jeton des
+   services Minecraft + TURN). `NETHERNET` (legacy) utilise
+   `/ws/v1.0/signaling/{id}`, des messages JSON plats et une offre sans trickle ;
+   son jeton doit porter `mc-signaling-usewebsockets`. L'API Realms attend
+   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
+
+Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
+WebRTC natif : utilisez l'app iOS ou Android.
 
 Détail des jetons : `src/auth/microsoft.ts` (code d'appareil, Xbox Live, XSTS
 deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
@@ -37,10 +45,25 @@ deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
 de données du login : `src/screens/Bedrock.tsx` génère la paire **avant** l'appel
 et la transmet au client.
 
-### Un serveur hors ligne
+### Un serveur direct (RakNet ou NetherNet)
 
-Section **Serveur** de l'onglet Bedrock : `hôte:port`. Le serveur doit
-être en `online-mode=false` ; le client signe alors lui-même son identité.
+Section **Serveur** de l'onglet Bedrock : `hôte:port`. Le transport est détecté
+automatiquement :
+
+1. **RakNet** (UDP, souvent 19132) : ping `Unconnected Ping`, puis session
+   habituelle. Un serveur `online-mode=false` accepte l'identité auto-signée.
+2. **NetherNet** (Bedrock 26.60+, WebRTC) : si RakNet ne répond pas, le client
+   sonde `GET /v1/join`. Une réponse 2xx confirme NetherNet ; il faut alors un
+   compte Microsoft, car l'offre SDP porte une assertion `a=identity` signée par
+   le jeton multiplayer des services Minecraft. La réponse du serveur est
+   vérifiée (JWT ES384 + empreintes DTLS) avant d'être donnée à WebRTC.
+   En HTTP simple, l'app demande une confirmation de l'empreinte (TOFU).
+
+NetherNet utilise `react-native-webrtc` : il faut une **development build**
+(`npx expo run:ios` / `npx expo run:android`), pas Expo Go. Le plugin
+`@config-plugins/react-native-webrtc` est déclaré dans `app.json`.
+
+Le transport retenu est affiché dans la session (`RakNet` ou `NetherNet`).
 
 ## Le cerveau
 
@@ -100,7 +123,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-203 tests actifs et 4 ignorés.
+205 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -131,7 +154,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             203 tests actifs
+tests/             205 tests actifs
 ```
 
 ## Limites

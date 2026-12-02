@@ -7,7 +7,7 @@ elle **joue** : elle se connecte à un serveur Bedrock ou à un **Realm**, puis
 explore, mine, farme et répond au chat.
 
 Tout tourne **dans le téléphone**. Aucun serveur à lancer, aucun pont, aucune
-clé d'API : le wiki, le client Bedrock (RakNet, chiffrement, login) et les
+clé d'API : le wiki, le client Bedrock (RakNet + NetherNet, chiffrement, login) et les
 répliques sont dans le binaire de l'application.
 
 > **Hommage de fan.** Projet parodique, sans affiliation avec la famille de
@@ -29,7 +29,7 @@ répliques sont dans le binaire de l'application.
 | Module | Rôle |
 | --- | --- |
 | `mobile/src/brain` | intentions écrites à la main + recherche BM25 dans le wiki |
-| `mobile/src/bedrock` | client Bedrock natif : RakNet fiable, NBT, protodef, AES-256-CTR, login |
+| `mobile/src/bedrock` | client Bedrock natif : RakNet/NetherNet, NBT, protodef, AES-256-CTR, login |
 | `mobile/src/auth` | Microsoft (code d'appareil), XSTS, chaîne Mojang, API Realms |
 | `mobile/src/agent` | **cerveau autonome** : politique de jeu commune, boucle de décision, journal |
 | `mobile/src/mc` | agent Java Edition (TCP) et son protocole |
@@ -43,7 +43,7 @@ répliques sont dans le binaire de l'application.
 cd mobile
 npm install
 npx expo start          # QR code pour Expo Go, ou simulateur
-npm test                # 203 tests actifs (4 ignorés)
+npm test                # 205 tests actifs (4 ignorés)
 npx tsc --noEmit
 ```
 
@@ -87,12 +87,23 @@ Quatre étapes, toutes dans le téléphone :
    des Realms, audience `https://multiplayer.minecraft.net/` pour le jeu.
 3. **Chaîne signée par Mojang** : `POST multiplayer.minecraft.net/authentication`
    avec l'en-tête `XBL3.0 x=<uhs>;<xsts>` et notre clé publique P-384.
-4. **RakNet + login** vers l'adresse donnée par `POST /worlds/{id}/join` : la
-   chaîne remplace le jeton auto-signé, le jeton de données reste signé par la
-   clé présentée à l'étape 3.
+4. **RakNet ou NetherNet + login** selon `networkProtocol` de
+   `GET /worlds/{id}/join` : la chaîne remplace le jeton auto-signé, le jeton de
+   données reste signé par la clé présentée à l'étape 3. Un Realm
+   `NETHERNET_JSONRPC` utilise le WebSocket de signaling Xbox et TURN ;
+   `NETHERNET` (legacy) utilise `/ws/v1.0/signaling/{id}` et des messages JSON
+   plats. Les deux demandent un compte Microsoft et le traitement
+   `mc-signaling-usewebsockets` pour le legacy.
 
-Un serveur **hors ligne** (`online-mode=false`) ne demande rien de tout ça : le
-champ **Serveur Bedrock** de l'écran Bedrock suffit.
+Un serveur **direct** est détecté automatiquement : RakNet (UDP) d'abord, puis
+NetherNet (WebRTC, Bedrock 26.60+) via `GET /v1/join`. NetherNet exige le jeton
+multiplayer des services Minecraft et une assertion SDP `a=identity` ; la
+réponse du serveur est vérifiée avant la connexion WebRTC. Un serveur
+**hors ligne** (`online-mode=false`) reste joignable en RakNet sans compte.
+
+L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
+`XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,
+UDP et WebRTC natif n'existent pas : la session Bedrock demande l'app iOS ou Android.
 
 ## La base de connaissances
 

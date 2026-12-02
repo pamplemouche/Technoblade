@@ -1,10 +1,12 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Account, AuthError, DeviceCode, MicrosoftAuth } from '../auth/microsoft';
+import { Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Account, AuthError, DeviceCode, MicrosoftAuth, NETHERNET_IDP_DOMAIN } from '../auth/microsoft';
 import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../auth/mojang';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
 import { BedrockAgent, BedrockAgentOptions } from '../bedrock/agent';
 import { BedrockClient, BedrockStatus, SpawnState } from '../bedrock/client';
+import { LATEST_PROTOCOL_VERSION } from '../bedrock/codec';
 import { bedrockLive } from '../bedrock/live';
 import { KeyPair, generateKeyPair } from '../bedrock/crypto';
 import { Profile } from '../bedrock/login';
@@ -19,6 +21,7 @@ interface Session {
   status: BedrockStatus;
   detail?: string;
   version: string;
+  transport: string;
   spawn: SpawnState | null;
   messages: string[];
   /** Le Blade joue-t-il tout seul ? */
@@ -36,6 +39,10 @@ interface Identity {
   keys: KeyPair;
   chain: string[];
   profile: Profile;
+  /** Jeton requis par NetherNet ; absent sur un Realm RakNet. */
+  multiplayerToken?: string;
+  /** Jeton des services Minecraft, pour le signaling NetherNet des Realms. */
+  servicesToken?: string;
 }
 
 const auth = new MicrosoftAuth();
@@ -57,7 +64,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
   const [session, setSession] = useState<Session | null>(null);
   const [chatDraft, setChatDraft] = useState('');
   const [orderDraft, setOrderDraft] = useState('');
-  const [serverDraft, setServerDraft] = useState('127.0.0.1:19132');
+  const [serverDraft, setServerDraft] = useState('');
   const sessionClient = useRef<BedrockClient | null>(null);
   const sessionAgent = useRef<BedrockAgent | null>(null);
   const deadline = useRef(0);
@@ -130,7 +137,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       setRealmList(await realms.list(fresh));
     } catch (failure) {
       setRealmList(null);
-      setRealmError(failure instanceof RealmsError || failure instanceof AuthError ? failure.message : 'Realms indisponibles');
+      setRealmError(failure instanceof Error ? failure.message : 'Realms indisponibles');
     } finally {
       setLoadingRealms(false);
     }
@@ -141,17 +148,31 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
    * service `multiplayer.minecraft.net` avec un jeton XSTS pris pour lui, puis on
    * ouvre la session RakNet avec cette même clé.
    */
-  const identityFor = async (fresh: Account): Promise<Identity> => {
+  const identityFor = async (fresh: Account, netherNet = false, legacySignaling = false): Promise<Identity> => {
     const keys = generateKeyPair();
     const xsts = await auth.xstsFor(MULTIPLAYER_RELYING_PARTY, fresh);
-    const chain = await fetchMinecraftChain({
-      xstsToken: xsts.token,
-      userHash: xsts.userHash || fresh.userHash,
-      keys,
-    });
+    const [chain, servicesToken] = await Promise.all([
+      fetchMinecraftChain({
+        xstsToken: xsts.token,
+        userHash: xsts.userHash || fresh.userHash,
+        keys,
+      }),
+      netherNet
+        ? auth
+            .bedrockServicesToken(fresh, legacySignaling ? { treatments: ['mc-signaling-usewebsockets'] } : {})
+            .catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+    // Un compte sans Game Pass reste joignable en RakNet : le jeton NetherNet
+    // est optionnel ici, et vérifié seulement si le transport le réclame.
+    const multiplayerToken = servicesToken
+      ? await auth.signedMultiplayerToken(servicesToken, keys.publicKeyDer).catch(() => undefined)
+      : undefined;
     return {
       keys,
       chain,
+      multiplayerToken,
+      servicesToken,
       profile: { name: fresh.gamertag || 'LeBlade', uuid: randomUuid(), xuid: fresh.xuid },
     };
   };
@@ -162,8 +183,21 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     setJoining(realm.id);
     try {
       const fresh = await accountStore.fresh();
-      const address = await realms.joinAddress(fresh, realm);
-      const endpoint = parseEndpoint(address);
+      const join = await realms.join(fresh, realm);
+      if (join.protocol !== 'DEFAULT') {
+        if (!join.networkId) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
+        const identity = await identityFor(fresh, true, join.signalProtocol === 'legacy');
+        if (!identity.servicesToken || !identity.multiplayerToken) {
+          throw new RealmsError('address', 'Jeton NetherNet incomplet : reconnectez le compte Microsoft.');
+        }
+        await openSession(join.networkId, 0, realm.name, identity, `NetherNet · Realm de ${fresh.gamertag}`, {
+          networkId: join.networkId,
+          signalHost: join.signalHost,
+          signalProtocol: join.signalProtocol,
+        });
+        return;
+      }
+      const endpoint = parseEndpoint(join.address ?? '');
       const identity = await identityFor(fresh);
       await openSession(endpoint.host, endpoint.port, realm.name, identity, `Realm de ${fresh.gamertag}`);
     } catch (failure) {
@@ -186,16 +220,28 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     label: string,
     identity?: Identity,
     note?: string,
+    netherNet?: { networkId: string; signalHost?: string; signalProtocol?: 'jsonrpc' | 'legacy' },
+    origin: 'server' | 'realm' = 'realm',
   ) => {
+    const reportError = (message: string) => {
+      if (origin === 'server') setServerError(message);
+      else setSessionError(message);
+    };
+    if (Platform.OS === 'web') {
+      reportError('Le navigateur ne peut pas ouvrir de socket UDP. Utilisez l’app iOS ou Android pour rejoindre un Realm ou un serveur Bedrock.');
+      return;
+    }
     sessionClient.current?.close('session remplacée');
     sessionClient.current = null;
-    setSessionError(null);
+    if (origin === 'server') setServerError(null);
+    else setSessionError(null);
 
     const state: Session = {
       realm: label,
       status: 'connecting',
       detail: note,
       version: '',
+      transport: '',
       spawn: null,
       messages: [],
       autonomy: false,
@@ -210,6 +256,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         if (stats.errors > 0) state.map += ` · ${stats.errors} illisible(s)`;
       }
       state.seed = client?.seedText ?? '';
+      state.transport = client?.transport ?? '';
       setSession({ ...state, messages: [...state.messages], journal: [...state.journal] });
     };
 
@@ -235,6 +282,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     client.onStatus = (status: BedrockStatus, detail?: string) => {
       state.status = status;
       if (detail !== undefined) state.detail = detail;
+      if (origin === 'server' && status === 'error' && detail) setServerError(detail);
       publish();
     };
     client.onSpawn = (spawn: SpawnState) => {
@@ -255,6 +303,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'error';
       state.detail = failure.message;
+      if (origin === 'server') setServerError(failure.message);
       publish();
     };
     client.onDisconnect = (message: string) => {
@@ -263,6 +312,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'closed';
       state.detail = message;
+      if (origin === 'server') setServerError(message);
       publish();
     };
     sessionClient.current = client;
@@ -272,31 +322,91 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       await client.connect({
         host,
         port,
-        address: host,
+        serverLabel: label,
+        transport: netherNet ? 'nethernet' : 'auto',
+        protocolVersion: netherNet ? LATEST_PROTOCOL_VERSION : undefined,
+        netherNet:
+          netherNet && identity?.servicesToken
+            ? {
+                signaling: 'services',
+                networkId: netherNet.networkId,
+                mcToken: identity.servicesToken,
+                signalHost: netherNet.signalHost,
+                signalProtocol: netherNet.signalProtocol,
+              }
+            : undefined,
         profile: identity?.profile ?? { name: 'LeBlade', uuid: randomUuid() },
         keys: identity?.keys,
         chain: identity?.chain,
+        identity: identity?.multiplayerToken
+          ? { token: identity.multiplayerToken, privateKey: identity.keys.privateKey, domain: NETHERNET_IDP_DOMAIN }
+          : undefined,
+        onServerKey: async (fingerprint, origin) => {
+          const key = 'technoblade:nethernet-pins:v1';
+          let pins: Record<string, string> = {};
+          try {
+            pins = JSON.parse((await AsyncStorage.getItem(key)) ?? '{}');
+          } catch {
+            pins = {};
+          }
+          if (pins[origin] === fingerprint) return true;
+          const accepted = await new Promise<boolean>((resolve) => {
+            Alert.alert(
+              'Serveur NetherNet',
+              `${origin}\n\nEmpreinte de la clé du serveur :\n${fingerprint}\n\nNe faites confiance qu’à un serveur que vous connaissez.`,
+              [
+                { text: 'Annuler', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Faire confiance', onPress: () => resolve(true) },
+              ],
+              { cancelable: false },
+            );
+          });
+          if (accepted) {
+            pins[origin] = fingerprint;
+            await AsyncStorage.setItem(key, JSON.stringify(pins));
+          }
+          return accepted;
+        },
         deviceOS: Platform.OS === 'android' ? 1 : Platform.OS === 'ios' ? 2 : 7,
       });
       state.version = client.version;
       publish();
     } catch (failure) {
+      client.close('connexion échouée');
       state.status = 'error';
       state.detail = failure instanceof Error ? failure.message : 'connexion impossible';
       publish();
+      reportError(state.detail);
     }
   };
 
   const openManualServer = async () => {
     setServerError(null);
     const trimmed = serverDraft.trim();
-    const [host, rawPort] = trimmed.split(':');
-    const port = Number(rawPort ?? 19132);
-    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+    const endpoint = parseEndpoint(trimmed);
+    if (!trimmed || !endpoint.host || !Number.isInteger(endpoint.port) || endpoint.port <= 0 || endpoint.port > 65535) {
       setServerError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
       return;
     }
-    await openSession(host, port, `${host}:${port}`);
+    let identity: Identity | undefined;
+    let identityError: string | undefined;
+    if (account) {
+      try {
+        const fresh = await accountStore.fresh();
+        identity = await identityFor(fresh, true);
+      } catch (failure) {
+        identityError = failure instanceof Error ? failure.message : 'identité NetherNet indisponible';
+      }
+    }
+    await openSession(
+      endpoint.host,
+      endpoint.port,
+      `${endpoint.host}:${endpoint.port}`,
+      identity,
+      identityError ? `NetherNet indisponible : ${identityError}` : undefined,
+      undefined,
+      'server',
+    );
   };
 
   const sendChat = () => {
@@ -425,10 +535,11 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         </View>
         <Body muted>
           Connexion directe à une adresse hôte:port : LAN, serveur dédié ou monde hors ligne.
-          Aucun compte Microsoft n'est nécessaire.
+          Le transport est détecté automatiquement : RakNet (UDP) ou NetherNet (WebRTC,
+          Bedrock 26.60+). NetherNet demande un compte Microsoft pour signer l’identité.
         </Body>
         <View style={styles.serverRow}>
-          <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="hôte:port" />
+          <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="192.168.1.20:19132" />
           <Button title="Se connecter" variant="secondary" onPress={openManualServer} />
         </View>
         <ErrorText>{serverError}</ErrorText>
@@ -446,6 +557,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           <View style={styles.probeBox}>
             <Text style={styles.probeTitle}>Session · {session.realm}</Text>
             <Text style={styles.probeLine}>
+              {session.transport ? `${session.transport === 'raknet' ? 'RakNet' : 'NetherNet'} · ` : ''}
               {session.version ? `${session.version} · ` : ''}
               {session.spawn
                 ? `en jeu (${session.spawn.gamemode}) à ${session.spawn.position.x.toFixed(1)} / ${session.spawn.position.y.toFixed(1)} / ${session.spawn.position.z.toFixed(1)}`

@@ -1,0 +1,38 @@
+/** Contrats communs au transport NetherNet (WebRTC natif et repli web/tests). */
+
+import { NetherNetIdentity } from './nethernetIdentity';
+
+export interface NetherNetInfo {
+  name?: string;
+  protocol?: number;
+  version?: string;
+  level?: string;
+  players?: number;
+  maxPlayers?: number;
+  gameType?: number;
+}
+
+export interface NetherNetOptions {
+  /** Hôte du signaling HTTP (direct) ; ignoré en services. */
+  host: string;
+  port: number;
+  identity?: NetherNetIdentity;
+  /** `services` : signaling Xbox/Realms par WebSocket ; `http` par défaut. */
+  signaling?: 'http' | 'services';
+  networkId?: string;
+  mcToken?: string;
+  signalHost?: string;
+  signalProtocol?: 'jsonrpc' | 'legacy';
+  /** Épinglage TOFU pour un serveur HTTP simple. */
+  serverKey?: string;
+  onServerKey?: (fingerprint: string, origin: string) => boolean | Promise<boolean>;
+  timeoutMs?: number;
+}
+
+export interface NetherNetTransport {
+  onGamePacket: (payload: Uint8Array) => void;
+  onClose: (reason: string) => void;
+  connect(options: NetherNetOptions): Promise<NetherNetInfo>;
+  send(payload: Uint8Array): void;
+  close(reason?: string): void;
+}

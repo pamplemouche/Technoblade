@@ -3,7 +3,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { decodePong, encodePing, parseEndpoint, pingBedrockServer } from '../src/bedrock/ping';
+import { decodePong, encodePing, isIpv4Literal, parseEndpoint, pingBedrockServer } from '../src/bedrock/ping';
 import { FakeBedrockServer, NodeUdpSocket, startFakeBedrockServer } from './helpers/nodeUdp';
 
 const sockets: NodeUdpSocket[] = [];
@@ -59,6 +59,13 @@ describe('unconnected ping — RakNet', () => {
     expect(info.address).toBe(`127.0.0.1:${server.port}`);
     expect(server.received).toHaveLength(1);
     expect(server.received[0][0]).toBe(0x01);
+  });
+
+  it('distingue une IPv4 d’un nom d’hôte pour RakNet', () => {
+    expect(isIpv4Literal('51.79.1.2')).toBe(true);
+    expect(isIpv4Literal('192.168.1.20')).toBe(true);
+    expect(isIpv4Literal('play.example.net')).toBe(false);
+    expect(isIpv4Literal('999.1.1.1')).toBe(false);
   });
 
   it('lit l’adresse annoncée par Realms', () => {

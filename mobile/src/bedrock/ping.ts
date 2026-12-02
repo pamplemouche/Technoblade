@@ -76,6 +76,12 @@ export function decodePong(packet: Uint8Array): BedrockServerInfo | null {
   };
 }
 
+/** Une adresse IPv4 littérale : RakNet refuse les noms d'hôte dans ses en-têtes. */
+export function isIpv4Literal(host: string): boolean {
+  const octets = host.split('.');
+  return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+}
+
 /** « hôte:port » (ou « hôte » seul) → couple utilisable par le socket. */
 export function parseEndpoint(address: string, defaultPort = 19132): { host: string; port: number } {
   const trimmed = address.trim();
@@ -100,7 +106,7 @@ export function pingBedrockServer(
   return new Promise<BedrockServerInfo>((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.onMessage(() => undefined);
-      reject(new Error(`Aucune réponse de ${host}:${port} (UDP bloqué ou serveur hors ligne).`));
+      reject(new Error(`Aucune réponse de ${host}:${port} en RakNet (UDP bloqué ou serveur hors ligne). Depuis Bedrock 26.60, un serveur NetherNet ne répond plus en RakNet.`));
     }, timeoutMs);
 
     socket.onMessage((message) => {

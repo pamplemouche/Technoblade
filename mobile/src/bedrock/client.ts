@@ -17,13 +17,16 @@
  */
 
 import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
-import { BedrockCodec, Packet, schemaForProtocol } from './codec';
+import { BedrockCodec, LATEST_PROTOCOL_VERSION, Packet, schemaForProtocol } from './codec';
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
 import { RakNetClient } from './raknet';
+import { NetherNetClient } from './nethernet';
+import { NetherNetIdentity } from './nethernetIdentity';
+import { probeNetherNet } from './nethernetProbe';
 import { UdpSocket, createUdpSocket } from './udp';
-import { pingBedrockServer } from './ping';
+import { isIpv4Literal, pingBedrockServer } from './ping';
 import { BedrockWorld, WorldEntity, distanceTo } from './world';
 import { bareName } from './blocks';
 import { CombatController, CombatStats, CombatTarget } from './combat';
@@ -44,9 +47,27 @@ export type BedrockStatus =
   | 'closed'
   | 'error';
 
+export type BedrockTransportKind = 'raknet' | 'nethernet';
+
 export interface BedrockClientOptions {
   host: string;
   port: number;
+  /** `auto` tente RakNet puis NetherNet (défaut). */
+  transport?: 'auto' | BedrockTransportKind;
+  /** Nom lisible (Realm) pour les journaux ; défaut `hôte:port`. */
+  serverLabel?: string;
+  /** Identité NetherNet : jeton multiplayer + clé P-384. */
+  identity?: NetherNetIdentity;
+  /** Approbation TOFU de la clé d'un serveur NetherNet en HTTP simple. */
+  onServerKey?: (fingerprint: string, origin: string) => boolean | Promise<boolean>;
+  /** Signaling Xbox/Realms (WebSocket) au lieu de HTTP pour NetherNet. */
+  netherNet?: {
+    signaling: 'services';
+    networkId: string;
+    mcToken: string;
+    signalHost?: string;
+    signalProtocol?: 'jsonrpc' | 'legacy';
+  };
   /** IP réelle du serveur si `host` est un nom (Realms) : RakNet la veut. */
   address?: string;
   profile: Profile;
@@ -103,6 +124,7 @@ const CHUNK_RADIUS = 5;
 export class BedrockClient {
   private socket: UdpSocket | null = null;
   private raknet: RakNetClient | null = null;
+  private nether: NetherNetClient | null = null;
   private codec: BedrockCodec | null = null;
   private framing: BedrockFraming | null = null;
   private cipher: Cipher | null = null;
@@ -130,6 +152,7 @@ export class BedrockClient {
   private cobwebSide = 1;
 
   status: BedrockStatus = 'idle';
+  transport: BedrockTransportKind | '' = '';
   protocolVersion = 0;
   version = '';
   /** Adresse affichée dans les journaux de l'agent. */
@@ -155,22 +178,63 @@ export class BedrockClient {
 
   async connect(options: BedrockClientOptions): Promise<void> {
     this.setStatus('connecting');
-    const socket = this.socketFactory();
-    await socket.bind();
-    this.socket = socket;
-
+    let transport: 'auto' | BedrockTransportKind = options.transport ?? 'auto';
+    let socket: UdpSocket | null = null;
     let address = options.address;
     let protocolVersion = options.protocolVersion ?? 0;
     let version = options.version ?? '';
 
-    if (!address || !protocolVersion) {
-      const info = await pingBedrockServer(socket, options.host, options.port);
-      address = address ?? info.remoteAddress;
-      protocolVersion = protocolVersion || info.protocolVersion;
-      version = version || info.version;
+    // Une adresse IPv4 + protocole connus suffisent pour RakNet : pas de ping
+    // inutile (les tests et les Realms fournissent déjà ces deux valeurs).
+    const directRakNet = Boolean(address && isIpv4Literal(address) && protocolVersion);
+    if (transport === 'auto' && directRakNet) transport = 'raknet';
+
+    if (transport === 'auto' || transport === 'raknet') {
+      socket = this.socketFactory();
+      await socket.bind();
+      try {
+        if (!(transport === 'raknet' && directRakNet)) {
+          const info = await pingBedrockServer(socket, options.host, options.port, {
+            timeoutMs: transport === 'auto' ? 2_000 : 3_000,
+          });
+          // RakNet écrit l'adresse dans ses en-têtes : il lui faut l'IPv4 du pong,
+          // pas le nom d'hôte saisi par le joueur.
+          if (!address || !isIpv4Literal(address)) address = info.remoteAddress;
+          protocolVersion = protocolVersion || info.protocolVersion;
+          version = version || info.version;
+        }
+        transport = 'raknet';
+      } catch (error) {
+        socket.close();
+        socket = null;
+        if (transport === 'raknet') throw error;
+      }
     }
 
-    this.serverLabel = `${options.host}:${options.port}`;
+    if (transport === 'auto') {
+      const info = await probeNetherNet(options.host, options.port, 2_000);
+      if (!info) {
+        throw new Error(
+          `Aucune réponse de ${options.host}:${options.port} : ni RakNet (UDP), ni NetherNet (TCP /v1/join). ` +
+            'Vérifiez le port, le réseau et le pare-feu.',
+        );
+      }
+      transport = 'nethernet';
+      protocolVersion = protocolVersion || Number(info.protocol) || 0;
+      version = version || info.version || '';
+    }
+
+    if (transport === 'nethernet') {
+      if (!options.identity?.token) {
+        throw new Error('Ce serveur utilise NetherNet : connectez un compte Microsoft avant de le rejoindre.');
+      }
+      // NetherNet n'existe qu'à partir de 1.26.60 : la version embarquée la
+      // plus récente est le bon repli si `/v1/join` ne l'annonce pas.
+      protocolVersion = protocolVersion || LATEST_PROTOCOL_VERSION;
+    }
+
+    this.transport = transport;
+    this.serverLabel = options.serverLabel ?? `${options.host}:${options.port}`;
     this.username = options.profile.name;
     this.codec = new BedrockCodec(schemaForProtocol(protocolVersion));
     this.protocolVersion = protocolVersion;
@@ -182,6 +246,7 @@ export class BedrockClient {
       profile: options.profile,
       keys,
       chain: options.chain,
+      multiplayerToken: options.identity?.token,
       protocolVersion: this.codec.protocolVersion,
       version: this.version,
       serverAddress: `${options.host}:${options.port}`,
@@ -189,14 +254,29 @@ export class BedrockClient {
       language: options.language,
     };
 
-    const raknet = new RakNetClient(socket, { mtu: 1400, timeoutMs: 8_000 });
-    this.raknet = raknet;
-    raknet.onGamePacket = (payload) => this.handlePayload(payload);
-    raknet.onClose = (reason) => this.fail(new Error(`RakNet fermé : ${reason}`));
+    if (transport === 'raknet') {
+      if (!socket) throw new Error('socket RakNet indisponible');
+      this.socket = socket;
+      const raknet = new RakNetClient(socket, { mtu: 1400, timeoutMs: 8_000 });
+      this.raknet = raknet;
+      raknet.onGamePacket = (payload) => this.handlePayload(payload);
+      raknet.onClose = (reason) => this.fail(new Error(`RakNet fermé : ${reason}`));
+      await raknet.connect(options.host, options.port, address);
+    } else {
+      const nether = new NetherNetClient();
+      this.nether = nether;
+      nether.onGamePacket = (payload) => this.handlePayload(payload);
+      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
+      await nether.connect({
+        host: options.host,
+        port: options.port,
+        identity: options.identity,
+        onServerKey: options.onServerKey,
+        ...options.netherNet,
+      });
+    }
 
-    await raknet.connect(options.host, options.port, address);
     this.setStatus('network_settings');
-
     this.send('request_network_settings', { client_protocol: this.codec.protocolVersion });
   }
 
@@ -987,6 +1067,7 @@ export class BedrockClient {
     this.setStatus('closed');
     try {
       this.raknet?.close(reason);
+      this.nether?.close(reason);
     } finally {
       this.socket?.close();
     }
@@ -1119,9 +1200,13 @@ export class BedrockClient {
   }
 
   protected send(name: string, params: Record<string, any>): void {
-    if (!this.raknet || !this.codec || !this.framing) throw new Error('client Bedrock non démarré');
+    if ((!this.raknet && !this.nether) || !this.codec || !this.framing) {
+      throw new Error('client Bedrock non démarré');
+    }
     const packet = this.codec.encode(name, params);
-    this.raknet.send(this.framing.encode(packet));
+    const framed = this.framing.encode(packet);
+    if (this.transport === 'nethernet') this.nether?.send(framed);
+    else this.raknet?.send(framed);
   }
 
   private setStatus(status: BedrockStatus, detail?: string): void {

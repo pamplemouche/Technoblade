@@ -17,7 +17,11 @@
         "UIBackgroundModes": [
           "audio"
         ],
-        "NSLocalNetworkUsageDescription": "Le bot se connecte à votre serveur Minecraft sur le réseau local."
+        "NSLocalNetworkUsageDescription": "Le bot se connecte à votre serveur Minecraft sur le réseau local.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
       }
     },
     "android": {
@@ -38,7 +42,8 @@
     },
     "plugins": [
       "expo-audio",
-      "expo-secure-store"
+      "expo-secure-store",
+      "@config-plugins/react-native-webrtc"
     ]
   }
 }

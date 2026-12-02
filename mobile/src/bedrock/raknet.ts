@@ -552,7 +552,7 @@ export class RakNetClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting = null;
-        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué ou serveur fermé)`));
+        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60)`));
       }, this.timeoutMs);
 
       this.waiting = (bytes) => {
@@ -619,7 +619,7 @@ export class RakNetClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.payloadWaiter = null;
-        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué ou serveur fermé)`));
+        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60)`));
       }, this.timeoutMs);
 
       this.payloadWaiter = (payload) => {
