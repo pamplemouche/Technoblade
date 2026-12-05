@@ -84,7 +84,10 @@ export function isIpv4Literal(host: string): boolean {
 
 /** « hôte:port » (ou « hôte » seul) → couple utilisable par le socket. */
 export function parseEndpoint(address: string, defaultPort = 19132): { host: string; port: number } {
-  const trimmed = address.trim();
+  const trimmed = address
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\/.*$/, '');
   const separator = trimmed.lastIndexOf(':');
   if (separator <= 0) return { host: trimmed, port: defaultPort };
   const host = trimmed.slice(0, separator);

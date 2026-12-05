@@ -53,7 +53,8 @@ automatiquement :
 1. **RakNet** (UDP, souvent 19132) : ping `Unconnected Ping`, puis session
    habituelle. Un serveur `online-mode=false` accepte l'identité auto-signée.
 2. **NetherNet** (Bedrock 26.60+, WebRTC) : si RakNet ne répond pas, le client
-   sonde `GET /v1/join`. Une réponse 2xx confirme NetherNet ; il faut alors un
+   sonde `GET /v1/join` en HTTP puis en HTTPS. Une réponse 2xx confirme NetherNet ;
+   sur Aternos, le port est 19132. Il faut alors un
    compte Microsoft, car l'offre SDP porte une assertion `a=identity` signée par
    le jeton multiplayer des services Minecraft. La réponse du serveur est
    vérifiée (JWT ES384 + empreintes DTLS) avant d'être donnée à WebRTC.

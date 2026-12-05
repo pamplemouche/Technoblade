@@ -2,7 +2,7 @@
  * Transport NetherNet natif : WebRTC + signaling HTTP (serveur direct) ou
  * WebSocket Xbox (Realms).
  *
- * Direct : `GET /v1/join` (détection) → offre SDP avec `a=identity` →
+ * Direct : `GET /v1/join` (HTTPS ou HTTP) → offre SDP avec `a=identity` →
  * `POST /v1/join/{networkId}` → réponse SDP vérifiée → data channels.
  * Realms : `wss://signal.franchise.minecraft-services.net` → TURN → offre
  * `a=identity` → `CONNECTREQUEST` / `CONNECTRESPONSE`. Deux saveurs de signaling :
@@ -52,7 +52,7 @@ export class NetherNetClient implements NetherNetTransport {
       throw new Error('NetherNet demande un compte Microsoft : connectez-vous avant de rejoindre ce serveur.');
     }
 
-    const origin = `http://${options.host}:${options.port}`;
+    const origin = `${options.secure ? 'https' : 'http'}://${options.host}:${options.port}`;
     const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     this.pc = pc;
 

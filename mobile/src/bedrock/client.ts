@@ -121,6 +121,10 @@ const PATH_RADIUS = 40;
  */
 const CHUNK_RADIUS = 5;
 
+function isAternosHost(host: string): boolean {
+  return /(^|\.)aternos\.me$/i.test(host.trim().replace(/\.$/, ''));
+}
+
 export class BedrockClient {
   private socket: UdpSocket | null = null;
   private raknet: RakNetClient | null = null;
@@ -183,6 +187,26 @@ export class BedrockClient {
     let address = options.address;
     let protocolVersion = options.protocolVersion ?? 0;
     let version = options.version ?? '';
+    let host = options.host;
+    let port = options.port;
+    let secure: boolean | undefined;
+
+    // Aternos a déplacé tous ses serveurs Bedrock/Geyser sur le port 19132.
+    // Un ancien port aléatoire reste dans les listes : on tente le port officiel
+    // avant de déclarer le serveur injoignable.
+    let aternosFallback = false;
+    if (transport === 'auto' && isAternosHost(host) && port !== 19132) {
+      aternosFallback = true;
+      const info = await probeNetherNet(host, 19132, 4_000);
+      if (info) {
+        port = 19132;
+        secure = info.secure;
+        transport = 'nethernet';
+        protocolVersion = protocolVersion || Number(info.protocol) || 0;
+        version = version || info.version || '';
+        this.setStatus('connecting', 'Aternos : port 19132 utilisé.');
+      }
+    }
 
     // Une adresse IPv4 + protocole connus suffisent pour RakNet : pas de ping
     // inutile (les tests et les Realms fournissent déjà ces deux valeurs).
@@ -194,8 +218,8 @@ export class BedrockClient {
       await socket.bind();
       try {
         if (!(transport === 'raknet' && directRakNet)) {
-          const info = await pingBedrockServer(socket, options.host, options.port, {
-            timeoutMs: transport === 'auto' ? 2_000 : 3_000,
+          const info = await pingBedrockServer(socket, host, port, {
+            timeoutMs: 3_000,
           });
           // RakNet écrit l'adresse dans ses en-têtes : il lui faut l'IPv4 du pong,
           // pas le nom d'hôte saisi par le joueur.
@@ -212,14 +236,19 @@ export class BedrockClient {
     }
 
     if (transport === 'auto') {
-      const info = await probeNetherNet(options.host, options.port, 2_000);
+      const info = await probeNetherNet(host, port, 4_000);
       if (!info) {
+        const aternosHint = isAternosHost(host)
+          ? ' Aternos : démarrez le serveur dans le panel (il s’arrête quand il est vide), utilisez le port 19132 et l’adresse xxx.aternos.me (pas la DynIP). Sur un serveur Java, réinstallez Geyser.'
+          : '';
         throw new Error(
-          `Aucune réponse de ${options.host}:${options.port} : ni RakNet (UDP), ni NetherNet (TCP /v1/join). ` +
-            'Vérifiez le port, le réseau et le pare-feu.',
+          `Aucune réponse de ${host}:${port} : ni RakNet (UDP), ni NetherNet (TCP /v1/join).` +
+            (aternosFallback ? ' Le port 19132 a aussi été testé.' : '') +
+            ` Vérifiez le port, le réseau et le pare-feu.${aternosHint}`,
         );
       }
       transport = 'nethernet';
+      secure = info.secure;
       protocolVersion = protocolVersion || Number(info.protocol) || 0;
       version = version || info.version || '';
     }
@@ -234,7 +263,7 @@ export class BedrockClient {
     }
 
     this.transport = transport;
-    this.serverLabel = options.serverLabel ?? `${options.host}:${options.port}`;
+    this.serverLabel = options.serverLabel ?? `${host}:${port}`;
     this.username = options.profile.name;
     this.codec = new BedrockCodec(schemaForProtocol(protocolVersion));
     this.protocolVersion = protocolVersion;
@@ -249,7 +278,7 @@ export class BedrockClient {
       multiplayerToken: options.identity?.token,
       protocolVersion: this.codec.protocolVersion,
       version: this.version,
-      serverAddress: `${options.host}:${options.port}`,
+      serverAddress: `${host}:${port}`,
       deviceOS: options.deviceOS,
       language: options.language,
     };
@@ -261,16 +290,17 @@ export class BedrockClient {
       this.raknet = raknet;
       raknet.onGamePacket = (payload) => this.handlePayload(payload);
       raknet.onClose = (reason) => this.fail(new Error(`RakNet fermé : ${reason}`));
-      await raknet.connect(options.host, options.port, address);
+      await raknet.connect(host, port, address);
     } else {
       const nether = new NetherNetClient();
       this.nether = nether;
       nether.onGamePacket = (payload) => this.handlePayload(payload);
       nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
       await nether.connect({
-        host: options.host,
-        port: options.port,
+        host,
+        port,
         identity: options.identity,
+        secure,
         onServerKey: options.onServerKey,
         ...options.netherNet,
       });
