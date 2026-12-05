@@ -58,7 +58,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   en partant du bit 0 de chaque mot de 32 bits, et une palette dont le compte est
   ≤ 0 contient des identifiants « runtime » et non des noms NBT.
 - **Transport** : `BedrockClient.connect` détecte RakNet puis NetherNet
-  (`transport: 'auto'`). RakNet = ping UDP ; NetherNet = `GET /v1/join` en TCP.
+  (`transport: 'auto'`). RakNet = ping UDP ; NetherNet = `GET /v1/join` en TCP,
+  en HTTP clair puis en HTTPS (serveurs publics/Aternos). Aternos
+  impose le port 19132 (anciens ports aléatoires testés en repli).
   Ne pas supprimer la détection : Bedrock 26.60+ ne répond plus en RakNet.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =

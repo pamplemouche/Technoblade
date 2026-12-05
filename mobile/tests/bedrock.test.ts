@@ -72,6 +72,11 @@ describe('unconnected ping — RakNet', () => {
     expect(parseEndpoint('51.79.1.2:19132')).toEqual({ host: '51.79.1.2', port: 19132 });
     expect(parseEndpoint('monserveur.net')).toEqual({ host: 'monserveur.net', port: 19132 });
     expect(parseEndpoint('  monserveur.net:20000 ')).toEqual({ host: 'monserveur.net', port: 20000 });
+    expect(parseEndpoint('https://mon-serveur.aternos.me:19132/')).toEqual({
+      host: 'mon-serveur.aternos.me',
+      port: 19132,
+    });
+    expect(parseEndpoint('http://192.168.1.20:19132/v1/join')).toEqual({ host: '192.168.1.20', port: 19132 });
   });
 
   it('échoue proprement quand rien ne répond', async () => {

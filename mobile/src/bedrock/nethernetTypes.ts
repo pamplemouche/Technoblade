@@ -10,6 +10,8 @@ export interface NetherNetInfo {
   players?: number;
   maxPlayers?: number;
   gameType?: number;
+  /** Le endpoint `/v1/join` a répondu en HTTPS (TLS), pas en HTTP clair. */
+  secure?: boolean;
 }
 
 export interface NetherNetOptions {
@@ -23,6 +25,8 @@ export interface NetherNetOptions {
   mcToken?: string;
   signalHost?: string;
   signalProtocol?: 'jsonrpc' | 'legacy';
+  /** Signal direct en HTTPS (serveurs publics/Aternos) au lieu de HTTP. */
+  secure?: boolean;
   /** Épinglage TOFU pour un serveur HTTP simple. */
   serverKey?: string;
   onServerKey?: (fingerprint: string, origin: string) => boolean | Promise<boolean>;

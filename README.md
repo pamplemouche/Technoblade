@@ -96,7 +96,8 @@ Quatre étapes, toutes dans le téléphone :
    `mc-signaling-usewebsockets` pour le legacy.
 
 Un serveur **direct** est détecté automatiquement : RakNet (UDP) d'abord, puis
-NetherNet (WebRTC, Bedrock 26.60+) via `GET /v1/join`. NetherNet exige le jeton
+NetherNet (WebRTC, Bedrock 26.60+) via `GET /v1/join` en HTTPS ou HTTP. Aternos
+utilise le port 19132. NetherNet exige le jeton
 multiplayer des services Minecraft et une assertion SDP `a=identity` ; la
 réponse du serveur est vérifiée avant la connexion WebRTC. Un serveur
 **hors ligne** (`online-mode=false`) reste joignable en RakNet sans compte.

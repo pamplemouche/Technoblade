@@ -224,7 +224,11 @@ describe('détection NetherNet', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const { port } = server.address() as AddressInfo;
-      expect(await probeNetherNet('127.0.0.1', port)).toMatchObject({ protocol: 2193, version: '1.26.60' });
+      expect(await probeNetherNet('127.0.0.1', port)).toMatchObject({
+        protocol: 2193,
+        version: '1.26.60',
+        secure: false,
+      });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

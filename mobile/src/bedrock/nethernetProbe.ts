@@ -2,28 +2,40 @@
  * Détection NetherNet : `GET /v1/join` sur le port TCP du serveur.
  *
  * Un serveur RakNet n'écoute que l'UDP : la requête échoue vite. Un serveur
- * Bedrock 26.60+ répond en JSON et annonce son protocole. Aucun WebRTC n'est
- * ouvert ici, donc la détection ne consomme pas de session.
+ * Bedrock 26.60+ répond en JSON et annonce son protocole. Les serveurs publics
+ * (Aternos, CubeCraft) imposent HTTPS ; les serveurs locaux restent en HTTP.
+ * Aucun WebRTC n'est ouvert ici, donc la détection ne consomme pas de session.
  */
 
 import { NetherNetInfo } from './nethernetTypes';
 
 export async function probeNetherNet(host: string, port: number, timeoutMs = 2_000): Promise<NetherNetInfo | null> {
+  // Les serveurs publics (Aternos, CubeCraft…) répondent en HTTPS et renvoient
+  // 426 sur HTTP ; les serveurs locaux restent souvent en HTTP clair. On essaie
+  // les deux, sans considérer un 200 HTML comme un serveur NetherNet.
+  for (const secure of [false, true]) {
+    const info = await probeOne(host, port, secure, timeoutMs);
+    if (info) return info;
+  }
+  return null;
+}
+
+async function probeOne(host: string, port: number, secure: boolean, timeoutMs: number): Promise<NetherNetInfo | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`http://${host}:${port}/v1/join`, {
+    const response = await fetch(`${secure ? 'https' : 'http'}://${host}:${port}/v1/join`, {
       headers: { accept: 'application/json' },
       signal: controller.signal,
     });
     if (!response.ok) return null;
     const text = await response.text();
-    if (!text) return {};
+    if (!text) return { secure };
     try {
       const body = JSON.parse(text) as NetherNetInfo;
-      return body && typeof body === 'object' ? body : {};
+      return body && typeof body === 'object' ? { ...body, secure } : null;
     } catch {
-      return {};
+      return null;
     }
   } catch {
     return null;
