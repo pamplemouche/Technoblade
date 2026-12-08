@@ -41,11 +41,13 @@ export async function startFakeRakNetServer(
     mtu?: number;
     ignoreRequest1Above?: number;
     ignoreRequest2?: boolean;
+    internalAddresses?: number;
     security?: boolean;
     cookie?: number;
   } = {},
 ): Promise<FakeRakNetServer> {
   const mtu = options.mtu ?? 1400;
+  const internalAddresses = options.internalAddresses ?? 20;
   const serverGuid = 0x0f0e0d0c0b0a0908n;
   const socket: Socket = createSocket('udp4');
   await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', () => resolve()));
@@ -116,7 +118,7 @@ export async function startFakeRakNetServer(
       const writer = new ByteWriter().u8(PACKET.CONNECTION_REQUEST_ACCEPTED);
       writer.bytes(encodeAddress(state.client!.host, state.client!.port));
       writer.u16be(0);
-      for (let index = 0; index < 20; index += 1) writer.bytes(encodeAddress('0.0.0.0', 0));
+      for (let index = 0; index < internalAddresses; index += 1) writer.bytes(encodeAddress('0.0.0.0', 0));
       writer.u64be(requestTime).u64be(BigInt(Date.now()));
       state.layer!.send(writer.toBytes());
       return;

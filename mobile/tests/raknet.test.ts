@@ -26,6 +26,7 @@ async function connect(options: {
   timeoutMs?: number;
   ignoreRequest1Above?: number;
   ignoreRequest2?: boolean;
+  internalAddresses?: number;
   security?: boolean;
   cookie?: number;
   onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
@@ -34,6 +35,7 @@ async function connect(options: {
     mtu: options.mtu,
     ignoreRequest1Above: options.ignoreRequest1Above,
     ignoreRequest2: options.ignoreRequest2,
+    internalAddresses: options.internalAddresses,
     security: options.security,
     cookie: options.cookie,
   });
@@ -134,6 +136,24 @@ describe('handshake RakNet', () => {
     expect(reader.take(7)).toHaveLength(7);
     expect(reader.u16be()).toBe(1_300);
     expect(reader.u64be()).toBe(client.clientGuid);
+  });
+
+  it('accepte ConnectionRequestAccepted avec moins de 20 adresses internes', async () => {
+    const { connection } = await connect({ internalAddresses: 10 });
+    expect(connection.mtu).toBe(1_400);
+  });
+
+  it('recompose les fragments reçus du serveur avant de livrer le payload', async () => {
+    const { server, client } = await connect({ mtu: 400 });
+    const received: Uint8Array[] = [];
+    client.onGamePacket = (payload) => received.push(payload);
+    const payload = Uint8Array.from({ length: 3_000 }, (_, index) => index % 251);
+
+    server.send(payload);
+
+    await until(() => received.length === 1);
+    expect(received[0]).toHaveLength(payload.length);
+    expect(Array.from(received[0])).toEqual(Array.from(payload));
   });
 
   it('inclut les hex de 0x06 et 0x07 quand 0x08 ne vient pas', async () => {
