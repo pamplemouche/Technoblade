@@ -353,7 +353,7 @@ export class BedrockClient {
     };
 
     this.setStatus('network_settings');
-    this.send('request_network_settings', { client_protocol: this.codec.protocolVersion });
+    this.requestNetworkSettings();
   }
 
   /** Message de discussion (paquet `text`). */
@@ -1156,7 +1156,13 @@ export class BedrockClient {
     try {
       packets = this.framing!.decode(payload);
     } catch (error) {
-      this.fail(error as Error);
+      const message = error instanceof Error ? error.message : String(error);
+      const preview = Array.from(payload.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join(' ');
+      this.fail(
+        new Error(
+          `trame 0xfe illisible (byteOffset=${payload.byteOffset}, byteLength=${payload.byteLength}, début=${preview || '∅'}) : ${message}`,
+        ),
+      );
       return;
     }
     for (const packet of packets) this.handlePacket(packet);
@@ -1268,6 +1274,14 @@ export class BedrockClient {
   }
 
   // MARK: - Envoi
+
+  protected requestNetworkSettings(): void {
+    // Le serveur attend le protocole exact annoncé par son UnconnectedPong ;
+    // le schéma embarqué peut être une version voisine.
+    this.send('request_network_settings', {
+      client_protocol: this.protocolVersion || this.codec?.protocolVersion || 0,
+    });
+  }
 
   private sendLogin(): void {
     const login = buildLoginPacket(this.loginOptions!);

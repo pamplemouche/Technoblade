@@ -70,6 +70,12 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   Le `0x07` fait 34 octets sans cookie, 39 avec (cookie + 1 octet avant l'adresse) ;
   ne jamais le compléter au MTU. Après timeout `0x06`/`0x08` en mode `auto`, repli
   NetherNet avec l'identité Xbox, et dump hexadécimal des deux paquets dans l'erreur.
+- **Trame `0xFE`** : avant `network_settings`, lot brut (longueurs VarInt).
+  Ensuite, header `0x00` deflate/zlib, `0x01` snappy, `0xFF` none, retiré avant
+  les longueurs. `request_network_settings` envoie le protocole du Pong.
+- **DataView** : toujours `new DataView(u8.buffer, u8.byteOffset, u8.byteLength)`
+  (jamais le buffer poolé entier) ; `ByteReader` et les lots ont des bornes
+  explicites, et les erreurs de paquet donnent ID, offsets et 16 octets hex.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +

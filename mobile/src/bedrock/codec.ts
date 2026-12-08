@@ -125,6 +125,14 @@ function repairSchema(types: Record<string, unknown>): Record<string, unknown> {
     for (const key of Object.keys(node)) walk(node[key]);
   };
   walk(types);
+  const settings = (types as any).packet_network_settings;
+  if (Array.isArray(settings) && settings[0] === 'container' && Array.isArray(settings[1])) {
+    const algorithm = settings[1].find((field: any) => field?.name === 'compression_algorithm');
+    const spec = algorithm?.type;
+    if (Array.isArray(spec) && spec[0] === 'mapper' && spec[1]?.mappings) {
+      spec[1].mappings['255'] = 'none';
+    }
+  }
   return types;
 }
 
@@ -143,6 +151,23 @@ export function schemaForProtocol(protocolVersion: number): VersionSchema {
   if (exact) return exact;
   const lower = [...sorted].reverse().find((entry) => entry.protocolVersion < protocolVersion);
   return lower ?? sorted[0];
+}
+
+function readPacketId(bytes: Uint8Array): number {
+  let value = 0;
+  let shift = 0;
+  for (let index = 0; index < Math.min(bytes.length, 5); index += 1) {
+    const byte = bytes[index];
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return value >>> 0;
+    shift += 7;
+  }
+  return bytes.length > 0 ? bytes[0] : -1;
+}
+
+function hexPreview(bytes: Uint8Array): string {
+  if (bytes.length === 0) return '∅';
+  return Array.from(bytes.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join(' ');
 }
 
 export class BedrockCodec {
@@ -181,7 +206,16 @@ export class BedrockCodec {
   }
 
   decode(packet: Uint8Array): Packet {
-    const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
-    return { name: parsed.data.name, params: parsed.data.params };
+    const packetId = readPacketId(packet);
+    try {
+      const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
+      return { name: parsed.data.name, params: parsed.data.params };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `paquet 0x${packetId.toString(16)} illisible (packetId=${packetId}, byteOffset=${packet.byteOffset}, ` +
+          `byteLength=${packet.byteLength}, début=${hexPreview(packet)}) : ${message}`,
+      );
+    }
   }
 }
