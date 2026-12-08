@@ -74,9 +74,11 @@ datagramme ne reçoit pas de `0x06`. Le détail de session affiche les paquets
 `0x05`/`0x06`/`0x07`/`0x08` reçus et envoyés, ce qui rend un timeout ou un
 `0x15`/`0x19` du serveur visible dans l'UI. Le `0x07` reprend le MTU exact du
 `0x06` (plafonné à 1400) et n'ajoute le cookie de sécurité + `clientSupportsSecurity`
-que si le serveur l'a annoncé. Si aucun `0x06` ou `0x08` n'arrive, le mode
-`auto` bascule sur NetherNet avec l'identité Xbox signée au lieu d'abandonner
-sur une erreur RakNet `0x8`.
+que si le serveur l'a annoncé. Le `0x07` fait exactement 34 octets sans sécurité
+et 39 avec ; il n'est jamais complété au MTU. Si aucun `0x06` ou `0x08` n'arrive,
+le mode `auto` bascule sur NetherNet avec l'identité Xbox signée au lieu
+d'abandonner sur une erreur RakNet `0x8`. Le timeout inclut le dump hexadécimal
+du `0x06` reçu et du `0x07` envoyé.
 
 ## Le cerveau
 
@@ -139,7 +141,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-229 tests actifs et 4 ignorés.
+230 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -170,7 +172,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             229 tests actifs
+tests/             230 tests actifs
 ```
 
 ## Limites

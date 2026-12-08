@@ -41,6 +41,10 @@ export const RAKNET_MAX_MTU = 1400;
 /** Repli si le routeur/opérateur jette encore le premier datagramme. */
 export const RAKNET_FALLBACK_MTU = 1200;
 
+function hexDump(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(' ');
+}
+
 export const RELIABILITY = {
   unreliable: 0,
   unreliableSequenced: 1,
@@ -442,6 +446,8 @@ export class RakNetClient {
   private readonly onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
   private readonly handshakeTrace: string[] = [];
   private handshakeMtu = RAKNET_MAX_MTU;
+  private receivedReply1Hex = '';
+  private sentRequest2Hex = '';
 
   onGamePacket: (payload: Uint8Array) => void = () => undefined;
   onClose: (reason: string) => void = () => undefined;
@@ -474,6 +480,8 @@ export class RakNetClient {
     const numeric = address ?? host;
     this.host = numeric;
     this.port = port;
+    this.receivedReply1Hex = '';
+    this.sentRequest2Hex = '';
     this.socket.onMessage((message) => this.onMessage(message.bytes));
     this.socket.onError((error) => this.fail(error.message));
 
@@ -490,7 +498,10 @@ export class RakNetClient {
           PACKET.OPEN_CONNECTION_REPLY_1,
           () => this.sendRaw(this.request1(candidate)),
           (reader) => {
-            reader.skip(16); // magic
+            const magic = reader.take(16);
+            if (!magic.every((byte, index) => byte === RAKNET_MAGIC[index])) {
+              throw new Error('OpenConnectionReply1 : magic RakNet invalide');
+            }
             reader.u64be(); // guid du serveur
             const security = reader.u8() !== 0;
             const cookie = security ? reader.u32be() : 0;
@@ -511,13 +522,15 @@ export class RakNetClient {
       PACKET.OPEN_CONNECTION_REPLY_2,
       () => {
         this.traceHandshake(PACKET.OPEN_CONNECTION_REQUEST_2, 'out');
-        const writer = new ByteWriter()
-          .u8(PACKET.OPEN_CONNECTION_REQUEST_2)
-          .bytes(RAKNET_MAGIC)
-          .bytes(encodeAddress(numeric, port, true))
-          .u16be(request2Mtu);
+        const writer = new ByteWriter().u8(PACKET.OPEN_CONNECTION_REQUEST_2).bytes(RAKNET_MAGIC);
         if (negotiated.security) writer.u32be(negotiated.cookie).u8(0);
-        this.sendRaw(writer.u64be(this.guid).toBytes());
+        writer.bytes(encodeAddress(numeric, port, true)).u16be(request2Mtu).u64be(this.guid);
+        const packet = writer.toBytes();
+        if (packet.length !== (negotiated.security ? 39 : 34)) {
+          throw new Error(`OpenConnectionRequest2 : longueur ${packet.length} au lieu de ${negotiated.security ? 39 : 34}`);
+        }
+        this.sentRequest2Hex = hexDump(packet);
+        this.sendRaw(packet);
       },
       (reader) => {
         reader.skip(16);
@@ -593,7 +606,11 @@ export class RakNetClient {
   }
 
   private handshakeSummary(): string {
-    return this.handshakeTrace.length > 0 ? ` Handshake : ${this.handshakeTrace.join(' ')}` : '';
+    const trace = this.handshakeTrace.length > 0 ? ` Handshake : ${this.handshakeTrace.join(' ')}` : '';
+    const dumps: string[] = [];
+    if (this.receivedReply1Hex) dumps.push(`0x06 reçu: ${this.receivedReply1Hex}`);
+    if (this.sentRequest2Hex) dumps.push(`0x07 envoyé: ${this.sentRequest2Hex}`);
+    return `${trace}${dumps.length > 0 ? ` Hex : ${dumps.join(' | ')}` : ''}`;
   }
 
   private newIncoming(requestTime: bigint): Uint8Array {
@@ -649,7 +666,10 @@ export class RakNetClient {
     const id = bytes[0];
     // Pendant le handshake, tout paquet entrant inattendu (0x15, 0x19, …)
     // doit apparaître dans la trace : c'est souvent la seule explication.
-    if (!this.layer) this.traceHandshake(id, 'in');
+    if (!this.layer) {
+      this.traceHandshake(id, 'in');
+      if (id === PACKET.OPEN_CONNECTION_REPLY_1) this.receivedReply1Hex = hexDump(bytes);
+    }
 
     // Le serveur annonce la version RakNet qu'il accepte : on la reprend.
     if (id === PACKET.INCOMPATIBLE_PROTOCOL_VERSION && bytes.length >= 2 && this.waiting) {

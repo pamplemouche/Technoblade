@@ -67,7 +67,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   1200. La session affiche la trace `0x05 → 0x06 → 0x07 → 0x08`.
 - `0x06` porte `serverHasSecurity` puis éventuellement un cookie de 4 octets :
   le `0x07` ne les écrit que si ce drapeau est vrai, et reprend le MTU exact reçu.
-  Après timeout `0x06`/`0x08` en mode `auto`, repli NetherNet avec l'identité Xbox.
+  Le `0x07` fait 34 octets sans cookie, 39 avec (cookie + 1 octet avant l'adresse) ;
+  ne jamais le compléter au MTU. Après timeout `0x06`/`0x08` en mode `auto`, repli
+  NetherNet avec l'identité Xbox, et dump hexadécimal des deux paquets dans l'erreur.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +

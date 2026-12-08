@@ -37,7 +37,13 @@ export interface FakeRakNetServer {
 }
 
 export async function startFakeRakNetServer(
-  options: { mtu?: number; ignoreRequest1Above?: number; security?: boolean; cookie?: number } = {},
+  options: {
+    mtu?: number;
+    ignoreRequest1Above?: number;
+    ignoreRequest2?: boolean;
+    security?: boolean;
+    cookie?: number;
+  } = {},
 ): Promise<FakeRakNetServer> {
   const mtu = options.mtu ?? 1400;
   const serverGuid = 0x0f0e0d0c0b0a0908n;
@@ -148,6 +154,7 @@ export async function startFakeRakNetServer(
         return;
       }
       case PACKET.OPEN_CONNECTION_REQUEST_2: {
+        if (options.ignoreRequest2) return;
         // La couche fiable existe dès la réponse 2 : `Connection Request` et
         // `Connection Request Accepted` voyagent encapsulés, comme chez un vrai serveur.
         state.layer ??= new RakNetLayer(layerSocket, { host: info.address, port: info.port }, { mtu });
