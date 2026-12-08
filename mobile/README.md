@@ -72,7 +72,11 @@ Sur iOS, le socket UDP est lié explicitement à `0.0.0.0` (`AF_INET`) et le
 handshake RakNet démarre avec un MTU de 1400, puis retente à 1200 si le premier
 datagramme ne reçoit pas de `0x06`. Le détail de session affiche les paquets
 `0x05`/`0x06`/`0x07`/`0x08` reçus et envoyés, ce qui rend un timeout ou un
-`0x15`/`0x19` du serveur visible dans l'UI.
+`0x15`/`0x19` du serveur visible dans l'UI. Le `0x07` reprend le MTU exact du
+`0x06` (plafonné à 1400) et n'ajoute le cookie de sécurité + `clientSupportsSecurity`
+que si le serveur l'a annoncé. Si aucun `0x06` ou `0x08` n'arrive, le mode
+`auto` bascule sur NetherNet avec l'identité Xbox signée au lieu d'abandonner
+sur une erreur RakNet `0x8`.
 
 ## Le cerveau
 
@@ -135,7 +139,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-224 tests actifs et 4 ignorés.
+229 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -166,7 +170,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             224 tests actifs
+tests/             229 tests actifs
 ```
 
 ## Limites

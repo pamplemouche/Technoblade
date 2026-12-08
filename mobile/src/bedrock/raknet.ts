@@ -74,7 +74,7 @@ export function encodeAddress(host: string, port: number, xored = false): Uint8A
   }
   return Uint8Array.from([
     4,
-    ...octets.map((octet) => (xored ? octet ^ 0xff : octet)),
+    ...octets.map((octet) => (xored ? ~octet & 0xff : octet)),
     (port >> 8) & 0xff,
     port & 0xff,
   ]);
@@ -480,7 +480,7 @@ export class RakNetClient {
     const candidates = [Math.min(this.mtu, RAKNET_MAX_MTU)];
     if (candidates[0] > RAKNET_FALLBACK_MTU) candidates.push(RAKNET_FALLBACK_MTU);
 
-    let negotiated = 0;
+    let negotiated = { mtu: 0, security: false, cookie: 0 };
     let attemptedMtu = candidates[0];
     for (let index = 0; index < candidates.length; index += 1) {
       const candidate = candidates[index];
@@ -492,8 +492,9 @@ export class RakNetClient {
           (reader) => {
             reader.skip(16); // magic
             reader.u64be(); // guid du serveur
-            reader.u8(); // chiffrement
-            return reader.u16be();
+            const security = reader.u8() !== 0;
+            const cookie = security ? reader.u32be() : 0;
+            return { mtu: reader.u16be(), security, cookie };
           },
         );
         attemptedMtu = candidate;
@@ -504,19 +505,19 @@ export class RakNetClient {
         if (!(error instanceof RakNetTimeoutError) || index === candidates.length - 1) throw error;
       }
     }
-    negotiated = Math.min(negotiated, attemptedMtu);
+    const request2Mtu = Math.min(negotiated.mtu, RAKNET_MAX_MTU);
 
     const reply = await this.step(
       PACKET.OPEN_CONNECTION_REPLY_2,
       () => {
         this.traceHandshake(PACKET.OPEN_CONNECTION_REQUEST_2, 'out');
-        this.sendRaw(
-          concatBytes(
-            new ByteWriter().u8(PACKET.OPEN_CONNECTION_REQUEST_2).bytes(RAKNET_MAGIC).toBytes(),
-            encodeAddress(numeric, port, true),
-            new ByteWriter().u16be(negotiated).u64be(this.guid).toBytes(),
-          ),
-        );
+        const writer = new ByteWriter()
+          .u8(PACKET.OPEN_CONNECTION_REQUEST_2)
+          .bytes(RAKNET_MAGIC)
+          .bytes(encodeAddress(numeric, port, true))
+          .u16be(request2Mtu);
+        if (negotiated.security) writer.u32be(negotiated.cookie).u8(0);
+        this.sendRaw(writer.u64be(this.guid).toBytes());
       },
       (reader) => {
         reader.skip(16);
@@ -530,7 +531,7 @@ export class RakNetClient {
 
     // Certains serveurs renvoient la taille du datagramme reçu (MTU + 28) :
     // on plafonne pour ne jamais dépasser la taille réellement utilisable.
-    const mtu = Math.min(reply.mtu, attemptedMtu, RAKNET_MAX_MTU);
+    const mtu = Math.min(reply.mtu, request2Mtu, attemptedMtu, RAKNET_MAX_MTU);
 
     // La suite du handshake passe par la couche fiable : `Connection Request
     // Accepted` arrive encapsulé dans un datagramme, pas en message brut.

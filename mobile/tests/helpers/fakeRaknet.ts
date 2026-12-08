@@ -37,7 +37,7 @@ export interface FakeRakNetServer {
 }
 
 export async function startFakeRakNetServer(
-  options: { mtu?: number; ignoreRequest1Above?: number } = {},
+  options: { mtu?: number; ignoreRequest1Above?: number; security?: boolean; cookie?: number } = {},
 ): Promise<FakeRakNetServer> {
   const mtu = options.mtu ?? 1400;
   const serverGuid = 0x0f0e0d0c0b0a0908n;
@@ -138,15 +138,13 @@ export async function startFakeRakNetServer(
         if (options.ignoreRequest1Above !== undefined && packet.length > options.ignoreRequest1Above) {
           return;
         }
-        sendTo(
-          new ByteWriter()
-            .u8(PACKET.OPEN_CONNECTION_REPLY_1)
-            .bytes(RAKNET_MAGIC)
-            .u64be(serverGuid)
-            .u8(0)
-            .u16be(mtu)
-            .toBytes(),
-        );
+        const writer = new ByteWriter()
+          .u8(PACKET.OPEN_CONNECTION_REPLY_1)
+          .bytes(RAKNET_MAGIC)
+          .u64be(serverGuid)
+          .u8(options.security ? 1 : 0);
+        if (options.security) writer.u32be(options.cookie ?? 0x12345678);
+        sendTo(writer.u16be(mtu).toBytes());
         return;
       }
       case PACKET.OPEN_CONNECTION_REQUEST_2: {

@@ -25,9 +25,16 @@ async function connect(options: {
   resendMs?: number;
   timeoutMs?: number;
   ignoreRequest1Above?: number;
+  security?: boolean;
+  cookie?: number;
   onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
 } = {}) {
-  const server = await startRakNet({ mtu: options.mtu, ignoreRequest1Above: options.ignoreRequest1Above });
+  const server = await startRakNet({
+    mtu: options.mtu,
+    ignoreRequest1Above: options.ignoreRequest1Above,
+    security: options.security,
+    cookie: options.cookie,
+  });
   servers.push(server);
   const socket = new NodeUdpSocket();
   await socket.bind();
@@ -112,6 +119,17 @@ describe('handshake RakNet', () => {
       .map((packet) => packet.length);
     expect(request1Sizes).toEqual([1_372, 1_172]);
     expect(connection.mtu).toBe(1_200);
+  });
+
+  it('renvoie le MTU exact reçu dans 0x06 et le cookie de sécurité seulement si demandé', async () => {
+    const { server, client } = await connect({ mtu: 1_300, security: true, cookie: 0xdeadbeef });
+    const request2 = server.rawDatagrams.find((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_2)!;
+    const reader = new ByteReader(request2.subarray(1 + 16 + 7));
+
+    expect(reader.u16be()).toBe(1_300);
+    expect(reader.u32be()).toBe(0xdeadbeef);
+    expect(reader.u8()).toBe(0);
+    expect(reader.u64be()).toBe(client.clientGuid);
   });
 
   it('porte le magic RakNet et le guid du client dans la demande de connexion', async () => {

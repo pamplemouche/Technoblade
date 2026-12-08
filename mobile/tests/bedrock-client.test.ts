@@ -7,8 +7,13 @@
  * vrai serveur. Le client est sous-classé pour observer ce qu'il envoie.
  */
 
+import { createSocket } from 'node:dgram';
+import { createServer } from 'node:http';
+import { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { BedrockClient, SpawnState } from '../src/bedrock/client';
+import { randomUuid } from '../src/bedrock/uuid';
+import { NodeUdpSocket } from './helpers/nodeUdp';
 
 class SpyClient extends BedrockClient {
   sent: Array<{ name: string; params: Record<string, any> }> = [];
@@ -79,6 +84,55 @@ describe('client Bedrock authentifié', () => {
     expect(messages).toEqual(['bienvenue']);
     expect(disconnects).toEqual(['serveur plein']);
     expect(client.status).toBe('closed');
+  });
+
+  it('bascule sur NetherNet quand le handshake RakNet 0x06/0x08 expire', async () => {
+    const udp = createSocket('udp4');
+    const http = createServer((request, response) => {
+      if (request.url === '/v1/join') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ protocol: 786, version: '1.21.90' }));
+      } else {
+        response.writeHead(404);
+        response.end();
+      }
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      udp.once('error', reject);
+      udp.bind(0, '127.0.0.1', () => resolve());
+    });
+    const port = (udp.address() as AddressInfo).port;
+    await new Promise<void>((resolve, reject) => {
+      http.once('error', reject);
+      http.listen(port, '127.0.0.1', () => resolve());
+    });
+
+    const client = new BedrockClient(() => new NodeUdpSocket());
+    let message = '';
+    try {
+      try {
+        await client.connect({
+          host: '127.0.0.1',
+          port,
+          address: '127.0.0.1',
+          protocolVersion: 786,
+          transport: 'auto',
+          raknetTimeoutMs: 80,
+          profile: { name: 'TechnoTest', uuid: randomUuid() },
+          identity: { token: 'multiplayer-token', privateKey: new Uint8Array(48) },
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(message).toMatch(/NetherNet/);
+      expect(message).not.toMatch(/pas de réponse RakNet/);
+    } finally {
+      client.close('test');
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await new Promise<void>((resolve) => udp.close(() => resolve()));
+    }
   });
 
   it('échoue proprement quand le login est refusé', () => {
