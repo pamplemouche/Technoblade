@@ -6,7 +6,14 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Account, AuthError, DEFAULT_ENDPOINTS, MicrosoftAuth } from '../src/auth/microsoft';
+import {
+  Account,
+  AuthError,
+  DEFAULT_ENDPOINTS,
+  MULTIPLAYER_RELYING_PARTY,
+  MicrosoftAuth,
+  XBOX_PROFILE_RELYING_PARTY,
+} from '../src/auth/microsoft';
 import { RealmsClient, RealmsError } from '../src/auth/realms';
 
 interface Call {
@@ -63,6 +70,7 @@ function endpointsFor(base: string) {
     playfabRelyingParty: `${base}/playfab-rp/`,
     servicesSession: `${base}/services`,
     multiplayerSession: `${base}/multiplayer`,
+    profileSettings: `${base}/profile`,
   };
 }
 
@@ -167,10 +175,97 @@ describe('MicrosoftAuth — code d’appareil', () => {
     expect(xbl.Properties.RpsTicket).toBe('d=ms-token');
     expect(xbl.Properties.SiteName).toBe('user.auth.xboxlive.com');
 
-    const xsts = JSON.parse(calls.find((call) => call.path === '/xsts')!.body);
-    expect(xsts.Properties.UserTokens).toEqual(['xbl-token']);
-    // Audience Bedrock : c'est elle qui ouvre `pocket.realms.minecraft.net`.
-    expect(xsts.RelyingParty).toBe(`${base}/realms/`);
+    const xstsCalls = calls.filter((call) => call.path === '/xsts').map((call) => JSON.parse(call.body));
+    expect(xstsCalls).toHaveLength(2);
+    for (const xsts of xstsCalls) expect(xsts.Properties.UserTokens).toEqual(['xbl-token']);
+    // L'audience Realms ouvre `pocket.realms` ; celle de multiplayer porte
+    // les claims d'identité (XUID/Gamertag).
+    expect(xstsCalls.map((xsts) => xsts.RelyingParty)).toEqual(
+      expect.arrayContaining([`${base}/realms/`, MULTIPLAYER_RELYING_PARTY]),
+    );
+  });
+
+  it('bascule de RpsTicket d= vers t= quand Xbox Live refuse le premier', async () => {
+    let xblCalls = 0;
+    const { base, calls } = await serve((call) => {
+      if (call.path === '/token') return { status: 200, body: { access_token: 'ms-token' } };
+      if (call.path === '/xbl') {
+        xblCalls += 1;
+        return xblCalls === 1 ? { status: 401, body: {} } : { status: 200, body: TOKENS.xbl };
+      }
+      if (call.path === '/xsts') return { status: 200, body: TOKENS.xsts };
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const account = await auth.authenticate('ms-token');
+
+    expect(account).toMatchObject({ gamertag: 'Blade', xuid: '2535405000000000' });
+    const tickets = calls.filter((call) => call.path === '/xbl').map((call) => JSON.parse(call.body).Properties.RpsTicket);
+    expect(tickets).toEqual(['d=ms-token', 't=ms-token']);
+  });
+
+  it('complète XUID et Gamertag via profile.xboxlive.com si XSTS les omet', async () => {
+    const noIdentity = { Token: 'xsts-token', DisplayClaims: { xui: [{ uhs: 'user-hash' }] } };
+    const { base, calls } = await serve((call) => {
+      if (call.path === '/token') return { status: 200, body: { access_token: 'ms-token' } };
+      if (call.path === '/xbl') {
+        return { status: 200, body: { Token: 'xbl-token', DisplayClaims: { xui: [{ uhs: 'user-hash' }] } } };
+      }
+      if (call.path === '/xsts') return { status: 200, body: noIdentity };
+      if (call.path === '/profile?settings=Gamertag') {
+        return {
+          status: 200,
+          body: {
+            profileUsers: [{ id: '2535405000000000', settings: [{ id: 'Gamertag', value: 'Blade' }] }],
+          },
+        };
+      }
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const account = await auth.authenticate('ms-token');
+
+    expect(account).toMatchObject({ gamertag: 'Blade', xuid: '2535405000000000' });
+    const profile = calls.find((call) => call.path === '/profile?settings=Gamertag');
+    expect(profile?.headers.authorization).toBe('XBL3.0 x=user-hash;xsts-token');
+    expect(profile?.headers['x-xbl-contract-version']).toBe('2');
+  });
+
+  it('redemande un XSTS profil quand profile.xboxlive.com refuse l’audience multiplayer', async () => {
+    let profileCalls = 0;
+    const noIdentity = { Token: 'xsts-token', DisplayClaims: { xui: [{ uhs: 'user-hash' }] } };
+    const { base, calls } = await serve((call) => {
+      if (call.path === '/token') return { status: 200, body: { access_token: 'ms-token' } };
+      if (call.path === '/xbl') {
+        return { status: 200, body: { Token: 'xbl-token', DisplayClaims: { xui: [{ uhs: 'user-hash' }] } } };
+      }
+      if (call.path === '/xsts') {
+        return { status: 200, body: { ...noIdentity, Token: `xsts-${calls.filter((c) => c.path === '/xsts').length}` } };
+      }
+      if (call.path === '/profile?settings=Gamertag') {
+        profileCalls += 1;
+        if (profileCalls === 1) return { status: 401, body: {} };
+        return {
+          status: 200,
+          body: {
+            profileUsers: [{ id: '2535405000000000', settings: [{ id: 'Gamertag', value: 'Blade' }] }],
+          },
+        };
+      }
+      return undefined;
+    });
+    const auth = new MicrosoftAuth({ endpoints: endpointsFor(base) });
+
+    const account = await auth.authenticate('ms-token');
+
+    expect(account).toMatchObject({ gamertag: 'Blade', xuid: '2535405000000000' });
+    const profileXsts = calls
+      .filter((call) => call.path === '/xsts')
+      .map((call) => JSON.parse(call.body))
+      .find((body) => body.RelyingParty === XBOX_PROFILE_RELYING_PARTY);
+    expect(profileXsts).toBeTruthy();
   });
 
   it('explique un code expiré et un refus du joueur', async () => {

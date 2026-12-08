@@ -25,6 +25,8 @@ export interface AuthEndpoints {
   playfabRelyingParty: string;
   servicesSession: string;
   multiplayerSession: string;
+  /** Profil Xbox : repli quand XSTS omet `gtg`/`xid`. */
+  profileSettings?: string;
 }
 
 export const MINECRAFT_CLIENT_ID = '00000000402b5328';
@@ -39,7 +41,13 @@ export const DEFAULT_ENDPOINTS: AuthEndpoints = {
   playfabRelyingParty: 'https://b980a380.minecraft.playfabapi.com/',
   servicesSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/session/start',
   multiplayerSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/multiplayer/session/start',
+  profileSettings: 'https://profile.xboxlive.com/users/me/profile/settings',
 };
+
+/** Audience XSTS qui porte les claims `xid` (XUID) et `gtg` (Gamertag). */
+export const MULTIPLAYER_RELYING_PARTY = 'https://multiplayer.minecraft.net/';
+/** Audience XSTS acceptée par `profile.xboxlive.com` pour le repli. */
+export const XBOX_PROFILE_RELYING_PARTY = 'http://xboxlive.com';
 
 /** Domaine annoncé dans l'assertion NetherNet du client. */
 export const NETHERNET_IDP_DOMAIN = 'https://authorization.franchise.minecraft-services.net';
@@ -75,10 +83,13 @@ export type LoginState =
 
 export class AuthError extends Error {
   code: string;
+  /** Statut HTTP quand l'erreur vient d'une réponse serveur. */
+  status?: number;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, status?: number) {
     super(message);
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -201,15 +212,82 @@ export class MicrosoftAuth {
 
   async authenticate(msAccessToken: string, refreshToken?: string): Promise<Account> {
     const xbl = await this.xboxLiveToken(msAccessToken);
-    const xsts = await this.xstsToken(xbl.token, xbl.userHash);
+    // L'audience Realms fournit le jeton utilisé par l'API des Realms ;
+    // l'audience multiplayer porte les claims d'identité. Les deux sont
+    // demandées en parallèle pour ne pas allonger la connexion.
+    const [multiplayer, realms] = await Promise.all([
+      this.xstsToken(xbl.token, xbl.userHash, MULTIPLAYER_RELYING_PARTY),
+      this.xstsToken(xbl.token, xbl.userHash),
+    ]);
+    const identity = await this.identityClaims(xbl, multiplayer, realms);
     return {
-      gamertag: xsts.gamertag || xbl.gamertag,
-      xuid: xsts.xuid || xbl.xuid,
-      userHash: xsts.userHash,
-      xstsToken: xsts.token,
+      gamertag: identity.gamertag,
+      xuid: identity.xuid,
+      userHash: realms.userHash || multiplayer.userHash || xbl.userHash,
+      xstsToken: realms.token,
       xblToken: xbl.token,
       refreshToken,
       obtainedAt: Date.now(),
+    };
+  }
+
+  /** Complète XUID/Gamertag si XSTS ne les a pas inclus dans ses claims. */
+  private async identityClaims(
+    xbl: XBLToken,
+    multiplayer: XBLToken,
+    realms: XBLToken,
+  ): Promise<{ gamertag: string; xuid: string }> {
+    let gamertag = multiplayer.gamertag || realms.gamertag || xbl.gamertag;
+    let xuid = multiplayer.xuid || realms.xuid || xbl.xuid;
+    if (gamertag && xuid) return { gamertag, xuid };
+
+    try {
+      const profile = await this.xboxProfile(xbl, multiplayer);
+      gamertag = gamertag || profile.gamertag;
+      xuid = xuid || profile.xuid;
+    } catch (error) {
+      // Un profil indisponible ne doit pas bloquer une session qui a déjà un
+      // XUID ; il ne devient fatal que si aucune identité n'a été trouvée.
+      if (!gamertag && !xuid) throw error;
+    }
+    return { gamertag, xuid };
+  }
+
+  /**
+   * `profile.xboxlive.com` peut renvoyer 401 avec le jeton multiplayer :
+   * on redemande alors un XSTS pour son audience, puis on réessaie.
+   */
+  private async xboxProfile(xbl: XBLToken, xsts: XBLToken): Promise<{ gamertag: string; xuid: string }> {
+    try {
+      return await this.fetchXboxProfile(xsts);
+    } catch (error) {
+      if (!(error instanceof AuthError) || error.status !== 401) throw error;
+      const profileXsts = await this.xstsToken(xbl.token, xbl.userHash, XBOX_PROFILE_RELYING_PARTY);
+      return this.fetchXboxProfile(profileXsts);
+    }
+  }
+
+  private async fetchXboxProfile(xsts: XBLToken): Promise<{ gamertag: string; xuid: string }> {
+    const base = this.endpoints.profileSettings ?? DEFAULT_ENDPOINTS.profileSettings!;
+    const separator = base.includes('?') ? '&' : '?';
+    const response = await this.fetchImpl(`${base}${separator}settings=Gamertag`, {
+      headers: {
+        accept: 'application/json',
+        authorization: `XBL3.0 x=${xsts.userHash};${xsts.token}`,
+        'x-xbl-contract-version': '2',
+      },
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new AuthError('server', `Profil Xbox ${response.status} : ${text.slice(0, 160)}`, response.status);
+    }
+    const body = parseJson(text);
+    const user = Array.isArray(body?.profileUsers) ? body.profileUsers[0] : null;
+    const settings = Array.isArray(user?.settings) ? user.settings : [];
+    const gamertag = settings.find((setting: any) => setting?.id === 'Gamertag')?.value;
+    return {
+      gamertag: gamertag ? String(gamertag) : '',
+      xuid: user?.id ? String(user.id) : '',
     };
   }
 
@@ -333,15 +411,27 @@ export class MicrosoftAuth {
   }
 
   private async xboxLiveToken(msAccessToken: string): Promise<XBLToken> {
-    return this.tokenRequest(this.endpoints.xboxUserAuth, {
-      Properties: {
-        AuthMethod: 'RPS',
-        SiteName: 'user.auth.xboxlive.com',
-        RpsTicket: `d=${msAccessToken}`,
-      },
-      RelyingParty: 'http://auth.xboxlive.com',
-      TokenType: 'JWT',
-    });
+    const request = (ticket: string) =>
+      this.tokenRequest(this.endpoints.xboxUserAuth, {
+        Properties: {
+          AuthMethod: 'RPS',
+          SiteName: 'user.auth.xboxlive.com',
+          RpsTicket: ticket,
+        },
+        RelyingParty: 'http://auth.xboxlive.com',
+        TokenType: 'JWT',
+      });
+
+    // Live Connect accepte `d=` ; certains clients Azure/Entra exigent `t=`.
+    // On ne bascule que sur un refus d'authentification, jamais sur un 429.
+    try {
+      return await request(`d=${msAccessToken}`);
+    } catch (error) {
+      if (!(error instanceof AuthError) || error.code !== 'server' || ![400, 401, 403].includes(error.status ?? 0)) {
+        throw error;
+      }
+      return request(`t=${msAccessToken}`);
+    }
   }
 
   private async xstsToken(
@@ -383,7 +473,7 @@ export class MicrosoftAuth {
 
     if (!response.ok) {
       const explanation = explain?.(body);
-      throw new AuthError('server', explanation ?? `${hostOf(url)} ${response.status} : ${text.slice(0, 200)}`);
+      throw new AuthError('server', explanation ?? `${hostOf(url)} ${response.status} : ${text.slice(0, 200)}`, response.status);
     }
 
     if (!body?.Token || typeof body.Token !== 'string') {

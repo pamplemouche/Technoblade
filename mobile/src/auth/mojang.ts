@@ -12,8 +12,9 @@
  */
 
 import { KeyPair, decodeJwt } from '../bedrock/crypto';
+import { MULTIPLAYER_RELYING_PARTY } from './microsoft';
 
-export const MULTIPLAYER_RELYING_PARTY = 'https://multiplayer.minecraft.net/';
+export { MULTIPLAYER_RELYING_PARTY };
 export const MULTIPLAYER_AUTH_URL = 'https://multiplayer.minecraft.net/authentication';
 
 export class MinecraftAuthError extends Error {

@@ -40,8 +40,10 @@ Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
 WebRTC natif : utilisez l'app iOS ou Android.
 
 Détail des jetons : `src/auth/microsoft.ts` (code d'appareil, Xbox Live, XSTS
-deux fois — Realms puis `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
-(chaîne signée). La clé publique présentée à Mojang est celle qui signe le jeton
+deux fois — Realms et `multiplayer.minecraft.net`) et `src/auth/mojang.ts`
+(chaîne signée). Le XSTS multiplayer porte `xid` (XUID) et `gtg` (Gamertag) ;
+s'ils manquent, l'app interroge `profile.xboxlive.com` puis persiste les deux
+dans le compte. La clé publique présentée à Mojang est celle qui signe le jeton
 de données du login : `src/screens/Bedrock.tsx` génère la paire **avant** l'appel
 et la transmet au client.
 
@@ -104,6 +106,9 @@ produisent jamais de charabia.
 
 ```bash
 npm install
+# Hermes : react-native-get-random-values est importé en ligne 1 de index.js
+# (polyfill crypto.getRandomValues pour @noble/curves). Reconstruire l'app native
+# après l'ajout du module.
 npx expo start                                   # Expo Go ou simulateur
 npx expo prebuild --platform android --no-install
 (cd android && ./gradlew assembleDebug)          # APK debug
@@ -124,7 +129,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-205 tests actifs et 4 ignorés.
+224 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
