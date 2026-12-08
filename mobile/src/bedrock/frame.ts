@@ -7,9 +7,12 @@
  * `0x00` deflate/zlib, `0x01` snappy, `0xff` non compressé.
  */
 
-import { deflateRaw, inflate, inflateRaw } from 'pako';
+import { Inflate, deflateRaw } from 'pako';
 import { Cipher, packetChecksum } from './crypto';
+import { MAX_BATCH_BYTES } from './limits';
 import { snappyCompress, snappyDecompress } from './snappy';
+
+export { MAX_BATCH_BYTES };
 
 export const BATCH_HEADER = 0xfe;
 const COMPRESSED = 0x00;
@@ -45,11 +48,17 @@ function readVarInt(buffer: Uint8Array, start: number): { value: number; offset:
 }
 
 export function readVarInts(buffer: Uint8Array): Uint8Array[] {
+  if (buffer.length > MAX_BATCH_BYTES) {
+    throw new Error(`lot Bedrock trop gros : ${buffer.length} octets (plafond 8 Mo)`);
+  }
   const packets: Uint8Array[] = [];
   let offset = 0;
   while (offset < buffer.length) {
     const length = readVarInt(buffer, offset);
     offset = length.offset;
+    if (length.value > MAX_BATCH_BYTES) {
+      throw new Error(`sous-paquet Bedrock trop gros : ${length.value} octets (plafond 8 Mo)`);
+    }
     if (length.value > buffer.length - offset) {
       throw new Error(
         `lot Bedrock tronqué : sous-paquet de ${length.value} octet(s) à l’offset ${offset}, ${buffer.length - offset} disponible(s)`,
@@ -61,15 +70,40 @@ export function readVarInts(buffer: Uint8Array): Uint8Array[] {
   return packets;
 }
 
-function inflateAny(data: Uint8Array): Uint8Array {
-  try {
-    return inflateRaw(data);
-  } catch (rawError) {
-    try {
-      return inflate(data);
-    } catch {
-      throw rawError;
+function inflateLimited(data: Uint8Array, raw: boolean): Uint8Array {
+  const inflator = new Inflate({ raw, chunkSize: 64 * 1024 });
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  inflator.onData = (chunk: Uint8Array | ArrayBuffer) => {
+    const bytes = chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : chunk;
+    total += bytes.length;
+    if (total > MAX_BATCH_BYTES) {
+      throw new Error(`décompression Bedrock trop grosse : plus de 8 Mo`);
     }
+    chunks.push(bytes);
+  };
+  inflator.push(data, true);
+  if (inflator.err) throw new Error(inflator.msg || `décompression Bedrock échouée (${inflator.err})`);
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return output;
+}
+
+function inflateAny(data: Uint8Array): Uint8Array {
+  let rawError: unknown;
+  try {
+    return inflateLimited(data, true);
+  } catch (error) {
+    rawError = error;
+  }
+  try {
+    return inflateLimited(data, false);
+  } catch {
+    throw rawError;
   }
 }
 
@@ -175,17 +209,17 @@ export class BedrockFraming {
       body = content;
     }
 
-    if (this.compressionReady && this.compressorInHeader) {
+    if (this.compressionReady) {
       if (body.length === 0) return [];
+      // Après 0x8F, le premier octet est l'algorithme, même si le protocole
+      // annoncé est plus ancien que le schéma embarqué.
       const header = body[0];
       const data = body.subarray(1);
       if (header === COMPRESSED) return readVarInts(inflateAny(data));
       if (header === SNAPPY) return readVarInts(snappyDecompress(data));
       if (header === UNCOMPRESSED) return readVarInts(data);
-      throw new Error(`compresseur inconnu : ${header}`);
-    }
 
-    if (this.compressionReady) {
+      if (this.compressorInHeader) throw new Error(`compresseur inconnu : ${header}`);
       if (this.algorithm === 'none') return readVarInts(body);
       if (this.algorithm === 'snappy') return readVarInts(snappyDecompress(body));
       try {

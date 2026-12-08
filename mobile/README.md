@@ -91,6 +91,10 @@ l'octet d'algorithme du lot avant de lire les VarInt. Le `0x8F` moderne peut
 s'arrêter après 6 octets : les champs de throttle absents valent `false`/`0`.
 Toutes les vues binaires sont bornées (`byteOffset`/`byteLength`) et une erreur
 de décodage indique l'identifiant du paquet, les offsets et les 16 premiers octets.
+Un plafond de 8 Mo s'applique aux sous-paquets VarInt, aux sorties de
+décompression et aux réassemblages RakNet ; les définitions statiques
+(`BiomeDefinitionList`, `CreativeContent`, `CraftingData`, `TrimData`,
+`AvailableActorIdentifiers`) sont ignorées avant tout décodage JS.
 
 `ConnectionRequestAccepted` peut annoncer moins de 20 adresses internes
 (CubeCraft en envoie 10) : le nombre est déduit du reste du paquet. Les trames
@@ -158,7 +162,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-245 tests actifs et 4 ignorés.
+250 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -189,7 +193,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             245 tests actifs
+tests/             250 tests actifs
 ```
 
 ## Limites

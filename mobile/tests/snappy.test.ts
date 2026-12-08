@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { snappyCompress, snappyDecompress } from '../src/bedrock/snappy';
+import { MAX_BATCH_BYTES } from '../src/bedrock/limits';
 
 describe('snappy Bedrock', () => {
   it('fait un aller-retour sur des données de plusieurs tailles', () => {
@@ -7,6 +8,11 @@ describe('snappy Bedrock', () => {
       const input = Uint8Array.from({ length: size }, (_, index) => (index * 31) & 0xff);
       expect(snappyDecompress(snappyCompress(input))).toEqual(input);
     }
+  });
+
+  it('refuse une sortie de plus de 8 Mo avant d’allouer', () => {
+    expect(() => snappyDecompress(Uint8Array.from([0x81, 0x80, 0x80, 0x04]))).toThrow(/8 Mo/);
+    expect(MAX_BATCH_BYTES).toBe(8 * 1024 * 1024);
   });
 
   it('décode une copie qui se chevauche', () => {

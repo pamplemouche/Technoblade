@@ -13,6 +13,7 @@ import { ProtoDef } from 'protodef';
 import { NbtValue, readNetworkNbt, sizeOfNetworkNbt, writeNetworkNbt } from './nbt';
 import { parseUuid, stringifyUuid } from './uuid';
 import schema12170 from '../../assets/bedrock/1.21.70.json';
+import { MAX_BATCH_BYTES } from './limits';
 import schema12660 from '../../assets/bedrock/1.26.60.json';
 
 // protodef travaille sur les `Buffer` de Node ; React Native n'en fournit pas.
@@ -167,7 +168,7 @@ function readVarInt(bytes: Uint8Array, start: number): { value: number; offset: 
   throw new Error('VarInt de paquet trop long');
 }
 
-function readPacketId(bytes: Uint8Array): number {
+export function readPacketId(bytes: Uint8Array): number {
   try {
     return readVarInt(bytes, 0).value;
   } catch {
@@ -254,6 +255,9 @@ export class BedrockCodec {
   decode(packet: Uint8Array): Packet {
     const packetId = readPacketId(packet);
     try {
+      if (packet.length > MAX_BATCH_BYTES) {
+        throw new Error(`paquet Bedrock trop gros : ${packet.length} octets (plafond 8 Mo)`);
+      }
       if (packetId === 0x8f) return decodeNetworkSettings(packet);
       const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
       return { name: parsed.data.name, params: parsed.data.params };

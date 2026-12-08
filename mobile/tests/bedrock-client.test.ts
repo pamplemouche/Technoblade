@@ -11,7 +11,7 @@ import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { BedrockClient, SpawnState } from '../src/bedrock/client';
+import { BedrockClient, SpawnState, isHeavyPacket } from '../src/bedrock/client';
 import { randomUuid } from '../src/bedrock/uuid';
 import { NodeUdpSocket } from './helpers/nodeUdp';
 
@@ -28,6 +28,24 @@ class SpyClient extends BedrockClient {
 }
 
 describe('client Bedrock authentifié', () => {
+  it('saute les définitions statiques volumineuses avant décodage', () => {
+    const varint = (value: number): Uint8Array => {
+      const bytes: number[] = [];
+      let rest = value;
+      do {
+        let byte = rest & 0x7f;
+        rest >>>= 7;
+        if (rest !== 0) byte |= 0x80;
+        bytes.push(byte);
+      } while (rest !== 0);
+      return Uint8Array.from(bytes);
+    };
+    for (const id of [52, 119, 122, 145, 301, 302]) {
+      expect(isHeavyPacket(varint(id))).toBe(true);
+    }
+    expect(isHeavyPacket(varint(40))).toBe(false); // play_status
+  });
+
   it('répond aux packs de ressources du serveur', () => {
     const client = new SpyClient();
     client.feed('resource_packs_info', { must_accept: false });

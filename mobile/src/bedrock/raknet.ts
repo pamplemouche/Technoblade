@@ -14,6 +14,7 @@
  */
 
 import { ByteReader, ByteWriter, concatBytes } from './buffer';
+import { MAX_BATCH_BYTES } from './limits';
 import { RAKNET_MAGIC } from './ping';
 import { UdpSocket } from './udp';
 
@@ -122,6 +123,9 @@ export function decodeFrame(reader: ByteReader): EncapsulatedFrame {
   const split = (flags & 0x10) !== 0;
   const bitLength = reader.u16be();
   const length = Math.ceil(bitLength / 8);
+  if (length > MAX_BATCH_BYTES) {
+    throw new Error(`trame RakNet trop grosse : ${length} octets (plafond 8 Mo)`);
+  }
 
   const frame: EncapsulatedFrame = { reliability, payload: new Uint8Array(0) };
   if (reliability === RELIABILITY.reliable || reliability === RELIABILITY.reliableOrdered || reliability === RELIABILITY.reliableSequenced) {
@@ -216,7 +220,7 @@ export class RakNetLayer {
   private readonly ackQueue: number[] = [];
   private readonly seenReliable = new Set<number>();
   private readonly orderingBuffer = new Map<number, Uint8Array>();
-  private readonly fragments = new Map<number, { count: number; parts: Map<number, Uint8Array> }>();
+  private readonly fragments = new Map<number, { count: number; parts: Map<number, Uint8Array>; bytes: number }>();
   private expectedOrdering = 0;
 
   onPayload: (payload: Uint8Array) => void = () => undefined;
@@ -359,8 +363,15 @@ export class RakNetLayer {
     }
     let entry = this.fragments.get(id);
     if (!entry || entry.count !== count) {
-      entry = { count, parts: new Map<number, Uint8Array>() };
+      entry = { count, parts: new Map<number, Uint8Array>(), bytes: 0 };
       this.fragments.set(id, entry);
+    }
+    if (!entry.parts.has(index)) {
+      entry.bytes += frame.payload.length;
+      if (entry.bytes > MAX_BATCH_BYTES) {
+        this.fragments.delete(id);
+        throw new Error(`réassemblage RakNet trop gros : plus de 8 Mo (splitID ${id})`);
+      }
     }
     entry.parts.set(index, frame.payload);
     if (entry.parts.size < count) return;
@@ -715,7 +726,13 @@ export class RakNetClient {
       this.waiting(bytes);
       if (!this.waiting) return;
     }
-    if (this.layer) this.layer.handleDatagram(bytes);
+    if (this.layer) {
+      try {
+        this.layer.handleDatagram(bytes);
+      } catch (error) {
+        this.fail(error instanceof Error ? error.message : String(error));
+      }
+    }
   }
 
   private onLayerPayload(payload: Uint8Array): void {
