@@ -20,15 +20,22 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
-async function connect(options: { mtu?: number; resendMs?: number } = {}) {
-  const server = await startRakNet({ mtu: options.mtu });
+async function connect(options: {
+  mtu?: number;
+  resendMs?: number;
+  timeoutMs?: number;
+  ignoreRequest1Above?: number;
+  onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
+} = {}) {
+  const server = await startRakNet({ mtu: options.mtu, ignoreRequest1Above: options.ignoreRequest1Above });
   servers.push(server);
   const socket = new NodeUdpSocket();
   await socket.bind();
   sockets.push(socket);
   const client = new RakNetClient(socket, {
     mtu: options.mtu ?? 1400,
-    timeoutMs: 2_000,
+    timeoutMs: options.timeoutMs ?? 2_000,
+    onHandshakePacket: options.onHandshakePacket,
     layer: { resendMs: options.resendMs ?? 80, tickMs: 20, maxAttempts: 5 },
   });
   clients.push(client);
@@ -75,6 +82,36 @@ describe('handshake RakNet', () => {
     const offline = server.rawDatagrams.map((packet) => packet[0]).filter((id) => id === PACKET.OPEN_CONNECTION_REQUEST_1 || id === PACKET.OPEN_CONNECTION_REQUEST_2);
     expect(offline).toEqual([PACKET.OPEN_CONNECTION_REQUEST_1, PACKET.OPEN_CONNECTION_REQUEST_2]);
     expect(server.payloadIds.slice(0, 2)).toEqual([PACKET.CONNECTION_REQUEST, PACKET.NEW_INCOMING_CONNECTION]);
+  });
+
+  it('trace les paquets entrants et sortants du handshake', async () => {
+    const trace: Array<[number, 'in' | 'out']> = [];
+    await connect({ onHandshakePacket: (packetId, direction) => trace.push([packetId, direction]) });
+
+    expect(trace).toEqual([
+      [PACKET.OPEN_CONNECTION_REQUEST_1, 'out'],
+      [PACKET.OPEN_CONNECTION_REPLY_1, 'in'],
+      [PACKET.OPEN_CONNECTION_REQUEST_2, 'out'],
+      [PACKET.OPEN_CONNECTION_REPLY_2, 'in'],
+    ]);
+  });
+
+  it('plafonne la demande initiale à 1400 octets', async () => {
+    const { server } = await connect({ mtu: 1_500 });
+    const request1 = server.rawDatagrams.find((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_1)!;
+
+    expect(request1.length).toBeLessThanOrEqual(1_400);
+    expect(request1.length).toBe(1_372);
+  });
+
+  it('retente à 1200 quand le premier datagramme est trop grand pour le réseau', async () => {
+    const { server, connection } = await connect({ mtu: 1_400, timeoutMs: 120, ignoreRequest1Above: 1_250 });
+
+    const request1Sizes = server.rawDatagrams
+      .filter((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_1)
+      .map((packet) => packet.length);
+    expect(request1Sizes).toEqual([1_372, 1_172]);
+    expect(connection.mtu).toBe(1_200);
   });
 
   it('porte le magic RakNet et le guid du client dans la demande de connexion', async () => {

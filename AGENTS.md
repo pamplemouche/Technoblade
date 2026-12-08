@@ -62,6 +62,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   en HTTP clair puis en HTTPS (serveurs publics/Aternos). Aternos
   impose le port 19132 (anciens ports aléatoires testés en repli).
   Ne pas supprimer la détection : Bedrock 26.60+ ne répond plus en RakNet.
+- iOS : binder le socket UDP sur `0.0.0.0` (`AF_INET`), envoyer à l'IPv4 du pong
+  (pas au nom d'hôte), plafonner `OpenConnectionRequest1` à 1400 puis retenter à
+  1200. La session affiche la trace `0x05 → 0x06 → 0x07 → 0x08`.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +

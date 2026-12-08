@@ -36,7 +36,9 @@ export interface FakeRakNetServer {
   close(): Promise<void>;
 }
 
-export async function startFakeRakNetServer(options: { mtu?: number } = {}): Promise<FakeRakNetServer> {
+export async function startFakeRakNetServer(
+  options: { mtu?: number; ignoreRequest1Above?: number } = {},
+): Promise<FakeRakNetServer> {
   const mtu = options.mtu ?? 1400;
   const serverGuid = 0x0f0e0d0c0b0a0908n;
   const socket: Socket = createSocket('udp4');
@@ -133,6 +135,9 @@ export async function startFakeRakNetServer(options: { mtu?: number } = {}): Pro
 
     switch (packet[0]) {
       case PACKET.OPEN_CONNECTION_REQUEST_1: {
+        if (options.ignoreRequest1Above !== undefined && packet.length > options.ignoreRequest1Above) {
+          return;
+        }
         sendTo(
           new ByteWriter()
             .u8(PACKET.OPEN_CONNECTION_REPLY_1)
