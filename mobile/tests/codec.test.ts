@@ -83,6 +83,20 @@ describe('codec Bedrock', () => {
     }
   );
 
+  it('lit un network_settings moderne de 6 octets sans champs de throttle', () => {
+    const packet = Uint8Array.from([0x8f, 0x01, 0x00, 0x01, 0x00, 0x00]);
+    expect(codec.decode(packet)).toMatchObject({
+      name: 'network_settings',
+      params: {
+        compression_threshold: 256,
+        compression_algorithm: 'deflate',
+        client_throttle: false,
+        client_throttle_threshold: 0,
+        client_throttle_scalar: 0,
+      },
+    });
+  });
+
   it('lit network_settings avec compression none (0xFF)', () => {
     const packet = Uint8Array.from([
       0x8f, 0x01, // network_settings

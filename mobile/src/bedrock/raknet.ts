@@ -315,6 +315,7 @@ export class RakNetLayer {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.pending.clear();
+    this.fragments.clear();
     this.onClose(reason);
   }
 
@@ -353,14 +354,25 @@ export class RakNetLayer {
       return;
     }
     const { count, id, index } = frame.fragment;
-    const entry = this.fragments.get(id) ?? { count, parts: new Map<number, Uint8Array>() };
+    if (!Number.isInteger(count) || count <= 0 || !Number.isInteger(index) || index < 0 || index >= count) {
+      return;
+    }
+    let entry = this.fragments.get(id);
+    if (!entry || entry.count !== count) {
+      entry = { count, parts: new Map<number, Uint8Array>() };
+      this.fragments.set(id, entry);
+    }
     entry.parts.set(index, frame.payload);
-    this.fragments.set(id, entry);
-    if (entry.parts.size < entry.count) return;
+    if (entry.parts.size < count) return;
 
-    const parts = [...entry.parts.entries()].sort((left, right) => left[0] - right[0]);
+    const parts: Uint8Array[] = [];
+    for (let partIndex = 0; partIndex < count; partIndex += 1) {
+      const part = entry.parts.get(partIndex);
+      if (!part) return; // un index manque : ne jamais livrer un payload partiel
+      parts.push(part);
+    }
     this.fragments.delete(id);
-    this.deliver(frame, concatBytes(...parts.map(([, part]) => part)));
+    this.deliver(frame, concatBytes(...parts));
   }
 
   private deliver(frame: EncapsulatedFrame, payload: Uint8Array): void {
@@ -557,8 +569,21 @@ export class RakNetClient {
       PACKET.CONNECTION_REQUEST_ACCEPTED,
       () => this.layer!.send(new ByteWriter().u8(PACKET.CONNECTION_REQUEST).u64be(this.guid).u64be(requestTime).u8(0).toBytes()),
       (reader) => {
-        reader.skip(7 + 2 + 20 * 7); // adresse, index système, adresses internes
-        return { requestTime: reader.u64be() };
+        decodeAddress(reader); // adresse du client
+        reader.u16be(); // index système
+        // RakNet prévoit 20 adresses internes, mais certains serveurs
+        // (CubeCraft) en envoient moins. On déduit le nombre du reste :
+        // requestTime (8) + time (8).
+        const internalCount = Math.floor((reader.remaining - 16) / 7);
+        if (internalCount < 0 || reader.remaining !== internalCount * 7 + 16) {
+          throw new Error(
+            `ConnectionRequestAccepted : ${reader.remaining} octet(s) après l’en-tête, structure inattendue`,
+          );
+        }
+        for (let index = 0; index < internalCount; index += 1) decodeAddress(reader);
+        const requestTime = reader.u64be();
+        reader.u64be(); // time
+        return { requestTime };
       },
     );
 

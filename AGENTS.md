@@ -73,6 +73,12 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - **Trame `0xFE`** : avant `network_settings`, lot brut (longueurs VarInt).
   Ensuite, header `0x00` deflate/zlib, `0x01` snappy, `0xFF` none, retiré avant
   les longueurs. `request_network_settings` envoie le protocole du Pong.
+- **NetworkSettings 0x8F** : décodage manuel tolérant ; les paquets modernes
+  de 6 octets s'arrêtent après l'algorithme (throttle absent = false/0).
+- **ConnectionRequestAccepted** : 10 adresses internes chez CubeCraft, pas 20 ;
+  déduire le nombre du reste du paquet.
+- **Fragments RakNet** : bit `0x10`, buffer par `splitID`, réassemblage par
+  `splitIndex`, livraison uniquement complète.
 - **DataView** : toujours `new DataView(u8.buffer, u8.byteOffset, u8.byteLength)`
   (jamais le buffer poolé entier) ; `ByteReader` et les lots ont des bornes
   explicites, et les erreurs de paquet donnent ID, offsets et 16 octets hex.

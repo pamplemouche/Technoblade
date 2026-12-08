@@ -153,16 +153,62 @@ export function schemaForProtocol(protocolVersion: number): VersionSchema {
   return lower ?? sorted[0];
 }
 
-function readPacketId(bytes: Uint8Array): number {
+function readVarInt(bytes: Uint8Array, start: number): { value: number; offset: number } {
   let value = 0;
   let shift = 0;
-  for (let index = 0; index < Math.min(bytes.length, 5); index += 1) {
-    const byte = bytes[index];
+  let offset = start;
+  for (let index = 0; index < 5; index += 1) {
+    if (offset >= bytes.length) throw new Error('VarInt de paquet tronqué');
+    const byte = bytes[offset++];
     value |= (byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) return value >>> 0;
+    if ((byte & 0x80) === 0) return { value: value >>> 0, offset };
     shift += 7;
   }
-  return bytes.length > 0 ? bytes[0] : -1;
+  throw new Error('VarInt de paquet trop long');
+}
+
+function readPacketId(bytes: Uint8Array): number {
+  try {
+    return readVarInt(bytes, 0).value;
+  } catch {
+    return bytes.length > 0 ? bytes[0] : -1;
+  }
+}
+
+/** 0x8F : les champs de throttle sont absents sur les paquets modernes de 6 octets. */
+function decodeNetworkSettings(packet: Uint8Array): Packet {
+  const id = readVarInt(packet, 0);
+  let offset = id.offset;
+  const readU16 = (): number => {
+    if (offset + 2 > packet.length) throw new Error('network_settings tronqué');
+    const value = packet[offset] | (packet[offset + 1] << 8);
+    offset += 2;
+    return value;
+  };
+  const compressionThreshold = readU16();
+  const algorithmRaw = readU16();
+  const compressionAlgorithm =
+    algorithmRaw === 0 ? 'deflate' : algorithmRaw === 1 ? 'snappy' : algorithmRaw === 0xff ? 'none' : algorithmRaw;
+  const clientThrottle = offset < packet.length ? packet[offset++] !== 0 : false;
+  const clientThrottleThreshold = offset < packet.length ? packet[offset++] : 0;
+  let clientThrottleScalar = 0;
+  if (offset + 4 <= packet.length) {
+    clientThrottleScalar = new DataView(
+      packet.buffer,
+      packet.byteOffset + offset,
+      4,
+    ).getFloat32(0, true);
+  }
+  return {
+    name: 'network_settings',
+    params: {
+      compression_threshold: compressionThreshold,
+      compression_algorithm: compressionAlgorithm,
+      client_throttle: clientThrottle,
+      client_throttle_threshold: clientThrottleThreshold,
+      client_throttle_scalar: clientThrottleScalar,
+    },
+  };
 }
 
 function hexPreview(bytes: Uint8Array): string {
@@ -208,6 +254,7 @@ export class BedrockCodec {
   decode(packet: Uint8Array): Packet {
     const packetId = readPacketId(packet);
     try {
+      if (packetId === 0x8f) return decodeNetworkSettings(packet);
       const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
       return { name: parsed.data.name, params: parsed.data.params };
     } catch (error) {
