@@ -25,6 +25,7 @@ async function connect(options: {
   resendMs?: number;
   timeoutMs?: number;
   ignoreRequest1Above?: number;
+  ignoreRequest2?: boolean;
   security?: boolean;
   cookie?: number;
   onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
@@ -32,6 +33,7 @@ async function connect(options: {
   const server = await startRakNet({
     mtu: options.mtu,
     ignoreRequest1Above: options.ignoreRequest1Above,
+    ignoreRequest2: options.ignoreRequest2,
     security: options.security,
     cookie: options.cookie,
   });
@@ -124,12 +126,27 @@ describe('handshake RakNet', () => {
   it('renvoie le MTU exact reçu dans 0x06 et le cookie de sécurité seulement si demandé', async () => {
     const { server, client } = await connect({ mtu: 1_300, security: true, cookie: 0xdeadbeef });
     const request2 = server.rawDatagrams.find((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_2)!;
-    const reader = new ByteReader(request2.subarray(1 + 16 + 7));
+    expect(request2).toHaveLength(39);
+    const reader = new ByteReader(request2.subarray(1 + 16));
 
-    expect(reader.u16be()).toBe(1_300);
     expect(reader.u32be()).toBe(0xdeadbeef);
     expect(reader.u8()).toBe(0);
+    expect(reader.take(7)).toHaveLength(7);
+    expect(reader.u16be()).toBe(1_300);
     expect(reader.u64be()).toBe(client.clientGuid);
+  });
+
+  it('inclut les hex de 0x06 et 0x07 quand 0x08 ne vient pas', async () => {
+    const server = await startRakNet({ ignoreRequest2: true });
+    servers.push(server);
+    const socket = new NodeUdpSocket();
+    await socket.bind();
+    sockets.push(socket);
+    const client = new RakNetClient(socket, { mtu: 1_400, timeoutMs: 120 });
+    clients.push(client);
+
+    await expect(client.connect('127.0.0.1', server.port)).rejects.toThrow(/0x06 reçu: 06 /);
+    await expect(client.connect('127.0.0.1', server.port)).rejects.toThrow(/0x07 envoyé: 07 /);
   });
 
   it('porte le magic RakNet et le guid du client dans la demande de connexion', async () => {
@@ -137,6 +154,7 @@ describe('handshake RakNet', () => {
     await until(() => server.connected);
 
     const request2 = server.rawDatagrams.find((packet) => packet[0] === PACKET.OPEN_CONNECTION_REQUEST_2)!;
+    expect(request2).toHaveLength(34);
     expect(Array.from(request2.subarray(1, 17))).toEqual([
       0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
     ]);
