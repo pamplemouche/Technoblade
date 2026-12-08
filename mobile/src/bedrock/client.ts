@@ -21,7 +21,7 @@ import { BedrockCodec, LATEST_PROTOCOL_VERSION, Packet, schemaForProtocol } from
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
-import { RakNetClient } from './raknet';
+import { PACKET, RakNetClient, RakNetTimeoutError } from './raknet';
 import { NetherNetClient } from './nethernet';
 import { NetherNetIdentity } from './nethernetIdentity';
 import { probeNetherNet } from './nethernetProbe';
@@ -73,6 +73,8 @@ export interface BedrockClientOptions {
   profile: Profile;
   /** Force la version (sinon celle annoncée par le serveur). */
   protocolVersion?: number;
+  /** Délai du handshake RakNet (8 s par défaut ; diagnostic/tests). */
+  raknetTimeoutMs?: number;
   version?: string;
   deviceOS?: number;
   language?: string;
@@ -185,7 +187,8 @@ export class BedrockClient {
   async connect(options: BedrockClientOptions): Promise<void> {
     this.setStatus('connecting');
     this.handshakeTrace = '';
-    let transport: 'auto' | BedrockTransportKind = options.transport ?? 'auto';
+    const requestedTransport = options.transport ?? 'auto';
+    let transport: 'auto' | BedrockTransportKind = requestedTransport;
     let socket: UdpSocket | null = null;
     let address = options.address;
     let protocolVersion = options.protocolVersion ?? 0;
@@ -265,6 +268,69 @@ export class BedrockClient {
       protocolVersion = protocolVersion || LATEST_PROTOCOL_VERSION;
     }
 
+    if (transport === 'raknet') {
+      if (!socket) throw new Error('socket RakNet indisponible');
+      this.socket = socket;
+      const trace: string[] = [];
+      const raknet = new RakNetClient(socket, {
+        mtu: 1400,
+        timeoutMs: options.raknetTimeoutMs ?? 8_000,
+        onHandshakePacket: (packetId, direction) => {
+          trace.push(`${direction === 'in' ? 'reçu' : 'envoyé'} 0x${packetId.toString(16).padStart(2, '0')}`);
+          this.handshakeTrace = trace.join(' → ');
+          this.setStatus('connecting', `RakNet handshake : ${this.handshakeTrace}`);
+        },
+      });
+      this.raknet = raknet;
+      raknet.onGamePacket = (payload) => this.handlePayload(payload);
+      raknet.onClose = (reason) =>
+        this.fail(
+          new Error(
+            `RakNet fermé : ${reason}${this.handshakeTrace ? ` (handshake : ${this.handshakeTrace})` : ''}`,
+          ),
+        );
+      try {
+        await raknet.connect(host, port, address);
+      } catch (error) {
+        this.raknet = null;
+        this.socket = null;
+        socket.close();
+        const handshakeTimeout =
+          error instanceof RakNetTimeoutError &&
+          (error.packetId === PACKET.OPEN_CONNECTION_REPLY_1 || error.packetId === PACKET.OPEN_CONNECTION_REPLY_2);
+        if (requestedTransport !== 'auto' || !handshakeTimeout) throw error;
+        if (!options.identity?.token) {
+          throw new Error(`${error.message} Bedrock 26.60+ exige NetherNet : connectez un compte Microsoft.`);
+        }
+
+        const info = await probeNetherNet(host, port, 4_000);
+        if (!info) throw new Error(`${error.message} Repli NetherNet : aucune réponse /v1/join.`);
+        transport = 'nethernet';
+        secure = info.secure;
+        protocolVersion = protocolVersion || Number(info.protocol) || LATEST_PROTOCOL_VERSION;
+        version = version || info.version || '';
+        this.setStatus(
+          'connecting',
+          `RakNet 0x${error.packetId.toString(16).padStart(2, '0')} absent : repli NetherNet.`,
+        );
+      }
+    }
+
+    if (transport === 'nethernet') {
+      const nether = new NetherNetClient();
+      this.nether = nether;
+      nether.onGamePacket = (payload) => this.handlePayload(payload);
+      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
+      await nether.connect({
+        host,
+        port,
+        identity: options.identity,
+        secure,
+        onServerKey: options.onServerKey,
+        ...options.netherNet,
+      });
+    }
+
     this.transport = transport;
     this.serverLabel = options.serverLabel ?? `${host}:${port}`;
     this.username = options.profile.name;
@@ -285,43 +351,6 @@ export class BedrockClient {
       deviceOS: options.deviceOS,
       language: options.language,
     };
-
-    if (transport === 'raknet') {
-      if (!socket) throw new Error('socket RakNet indisponible');
-      this.socket = socket;
-      const trace: string[] = [];
-      const raknet = new RakNetClient(socket, {
-        mtu: 1400,
-        timeoutMs: 8_000,
-        onHandshakePacket: (packetId, direction) => {
-          trace.push(`${direction === 'in' ? 'reçu' : 'envoyé'} 0x${packetId.toString(16).padStart(2, '0')}`);
-          this.handshakeTrace = trace.join(' → ');
-          this.setStatus('connecting', `RakNet handshake : ${this.handshakeTrace}`);
-        },
-      });
-      this.raknet = raknet;
-      raknet.onGamePacket = (payload) => this.handlePayload(payload);
-      raknet.onClose = (reason) =>
-        this.fail(
-          new Error(
-            `RakNet fermé : ${reason}${this.handshakeTrace ? ` (handshake : ${this.handshakeTrace})` : ''}`,
-          ),
-        );
-      await raknet.connect(host, port, address);
-    } else {
-      const nether = new NetherNetClient();
-      this.nether = nether;
-      nether.onGamePacket = (payload) => this.handlePayload(payload);
-      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
-      await nether.connect({
-        host,
-        port,
-        identity: options.identity,
-        secure,
-        onServerKey: options.onServerKey,
-        ...options.netherNet,
-      });
-    }
 
     this.setStatus('network_settings');
     this.send('request_network_settings', { client_protocol: this.codec.protocolVersion });

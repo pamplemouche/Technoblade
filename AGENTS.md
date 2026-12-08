@@ -65,6 +65,9 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - iOS : binder le socket UDP sur `0.0.0.0` (`AF_INET`), envoyer à l'IPv4 du pong
   (pas au nom d'hôte), plafonner `OpenConnectionRequest1` à 1400 puis retenter à
   1200. La session affiche la trace `0x05 → 0x06 → 0x07 → 0x08`.
+- `0x06` porte `serverHasSecurity` puis éventuellement un cookie de 4 octets :
+  le `0x07` ne les écrit que si ce drapeau est vrai, et reprend le MTU exact reçu.
+  Après timeout `0x06`/`0x08` en mode `auto`, repli NetherNet avec l'identité Xbox.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +

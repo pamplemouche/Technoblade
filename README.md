@@ -104,6 +104,8 @@ réponse du serveur est vérifiée avant la connexion WebRTC. Un serveur
 **hors ligne** (`online-mode=false`) reste joignable en RakNet sans compte.
 Sur iOS, le socket est lié en IPv4 et le handshake RakNet retente à MTU 1200 si
 le premier datagramme à 1400 est perdu ; la session affiche les IDs `0x05` à `0x08`.
+Le `0x07` reprend le MTU du `0x06` et n'envoie le cookie de sécurité que si le
+serveur l'annonce ; après timeout `0x06`/`0x08`, le mode auto bascule sur NetherNet.
 
 L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
 `XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,
