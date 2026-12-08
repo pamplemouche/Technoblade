@@ -83,6 +83,27 @@ describe('codec Bedrock', () => {
     }
   );
 
+  it('lit network_settings avec compression none (0xFF)', () => {
+    const packet = Uint8Array.from([
+      0x8f, 0x01, // network_settings
+      0x00, 0x02, // compression_threshold = 512 (lu16)
+      0xff, 0x00, // compression_algorithm = none (lu16)
+      0x00, // client_throttle
+      0x00, // client_throttle_threshold
+      0x00, 0x00, 0x00, 0x00, // client_throttle_scalar (lf32)
+    ]);
+    expect(codec.decode(packet)).toMatchObject({
+      name: 'network_settings',
+      params: { compression_threshold: 512, compression_algorithm: 'none' },
+    });
+  });
+
+  it('ajoute packetId, offsets et début hexadécimal aux erreurs de décodage', () => {
+    expect(() => codec.decode(Uint8Array.from([0x8f, 0x01, 0x00]))).toThrow(
+      /packetId=143, byteOffset=0, byteLength=3, début=8f 01 00/,
+    );
+  });
+
   it('encode un geste de bras sans champ optionnel', () => {
     const packet = codec.encode('animate', { action_id: 'swing_arm', runtime_entity_id: 1n });
     expect(codec.decode(packet)).toMatchObject({ name: 'animate', params: { action_id: 'swing_arm' } });

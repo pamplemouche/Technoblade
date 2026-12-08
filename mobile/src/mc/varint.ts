@@ -99,7 +99,7 @@ export function md5(message: Uint8Array): Uint8Array {
   const padded = new Uint8Array((((length + 8) >> 6) + 1) * 64);
   padded.set(message);
   padded[length] = 0x80;
-  const view = new DataView(padded.buffer);
+  const view = new DataView(padded.buffer, padded.byteOffset, padded.byteLength);
   view.setUint32(padded.length - 8, (length * 8) >>> 0, true);
   view.setUint32(padded.length - 4, Math.floor((length * 8) / 2 ** 32), true);
 
@@ -144,7 +144,7 @@ export function md5(message: Uint8Array): Uint8Array {
   }
 
   const digest = new Uint8Array(16);
-  const output = new DataView(digest.buffer);
+  const output = new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
   output.setUint32(0, a0, true);
   output.setUint32(4, b0, true);
   output.setUint32(8, c0, true);

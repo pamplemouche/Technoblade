@@ -1,18 +1,22 @@
 /**
  * Trame Bedrock : ce qui se trouve à l'intérieur d'un datagramme RakNet.
  *
- * Un message = `0xfe` puis un « lot » de paquets. Le lot est préfixé par la
- * longueur (varint) de chaque paquet, compressé en deflate brut au-delà du seuil
- * annoncé par le serveur, puis, une fois le chiffrement actif, chiffré avec le
- * condensé d'intégrité de 8 octets.
+ * Un message = `0xfe` puis un « lot » de paquets. Avant `network_settings`, le
+ * lot est toujours brut : chaque sous-paquet est préfixé par sa longueur
+ * (VarInt). Ensuite, un octet d'algorithme précède le lot (1.20.60+) :
+ * `0x00` deflate/zlib, `0x01` snappy, `0xff` non compressé.
  */
 
-import { deflateRaw, inflateRaw } from 'pako';
+import { deflateRaw, inflate, inflateRaw } from 'pako';
 import { Cipher, packetChecksum } from './crypto';
+import { snappyCompress, snappyDecompress } from './snappy';
 
 export const BATCH_HEADER = 0xfe;
 const COMPRESSED = 0x00;
+const SNAPPY = 0x01;
 const UNCOMPRESSED = 0xff;
+
+export type CompressionAlgorithm = 'deflate' | 'snappy' | 'none';
 
 function writeVarInt(value: number): number[] {
   const bytes: number[] = [];
@@ -26,22 +30,54 @@ function writeVarInt(value: number): number[] {
   return bytes;
 }
 
+function readVarInt(buffer: Uint8Array, start: number): { value: number; offset: number } {
+  let value = 0;
+  let shift = 0;
+  let offset = start;
+  for (let index = 0; index < 5; index += 1) {
+    if (offset >= buffer.length) throw new Error(`lot Bedrock tronqué : VarInt à l’offset ${start}`);
+    const byte = buffer[offset++];
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return { value: value >>> 0, offset };
+    shift += 7;
+  }
+  throw new Error(`lot Bedrock invalide : VarInt trop long à l’offset ${start}`);
+}
+
 export function readVarInts(buffer: Uint8Array): Uint8Array[] {
   const packets: Uint8Array[] = [];
   let offset = 0;
   while (offset < buffer.length) {
-    let length = 0;
-    let shift = 0;
-    let byte = 0;
-    do {
-      byte = buffer[offset++];
-      length |= (byte & 0x7f) << shift;
-      shift += 7;
-    } while (byte & 0x80);
-    packets.push(buffer.subarray(offset, offset + length));
-    offset += length;
+    const length = readVarInt(buffer, offset);
+    offset = length.offset;
+    if (length.value > buffer.length - offset) {
+      throw new Error(
+        `lot Bedrock tronqué : sous-paquet de ${length.value} octet(s) à l’offset ${offset}, ${buffer.length - offset} disponible(s)`,
+      );
+    }
+    packets.push(buffer.subarray(offset, offset + length.value));
+    offset += length.value;
   }
   return packets;
+}
+
+function inflateAny(data: Uint8Array): Uint8Array {
+  try {
+    return inflateRaw(data);
+  } catch (rawError) {
+    try {
+      return inflate(data);
+    } catch {
+      throw rawError;
+    }
+  }
+}
+
+function normalizeAlgorithm(algorithm: string | number): CompressionAlgorithm {
+  if (algorithm === 0 || algorithm === 'deflate') return 'deflate';
+  if (algorithm === 1 || algorithm === 'snappy') return 'snappy';
+  if (algorithm === 0xff || algorithm === 255 || algorithm === 'none') return 'none';
+  throw new Error(`compression Bedrock inconnue : ${String(algorithm)}`);
 }
 
 export interface FramingOptions {
@@ -52,6 +88,7 @@ export interface FramingOptions {
 export class BedrockFraming {
   private threshold = 512;
   private compressionReady = false;
+  private algorithm: CompressionAlgorithm = 'deflate';
   private cipher: Cipher | null = null;
   private secretKey: Uint8Array | null = null;
   private sendCounter = 0n;
@@ -66,10 +103,14 @@ export class BedrockFraming {
     return this.cipher !== null;
   }
 
+  get compressionAlgorithm(): CompressionAlgorithm {
+    return this.algorithm;
+  }
+
   /** Le serveur annonce le seuil et l'algorithme dans `network_settings`. */
-  setCompression(threshold: number, algorithm: string): void {
-    if (algorithm === 'snappy') throw new Error('compression snappy non prise en charge par cette app');
-    this.threshold = threshold;
+  setCompression(threshold: number, algorithm: string | number = 'deflate'): void {
+    this.threshold = Math.max(0, Number(threshold) || 0);
+    this.algorithm = normalizeAlgorithm(algorithm);
     this.compressionReady = true;
   }
 
@@ -79,32 +120,46 @@ export class BedrockFraming {
     void iv;
   }
 
+  private compressBatch(batch: Uint8Array): { header: number; data: Uint8Array } {
+    if (this.algorithm === 'none' || batch.length <= this.threshold) {
+      return { header: UNCOMPRESSED, data: batch };
+    }
+    if (this.algorithm === 'snappy') return { header: SNAPPY, data: snappyCompress(batch) };
+    return { header: COMPRESSED, data: deflateRaw(batch) };
+  }
+
   /** Paquet → charge utile RakNet (en-tête `0xfe` compris). */
   encode(packet: Uint8Array): Uint8Array {
     const batch = Uint8Array.from([...writeVarInt(packet.length), ...packet]);
 
     let plaintext: Uint8Array;
     if (this.cipher) {
-      // Chiffré : toujours deflate, toujours l'octet de compresseur (cf. BDS).
-      plaintext = Uint8Array.from([COMPRESSED, ...deflateRaw(batch)]);
+      // Chiffré : toujours l'octet de compresseur, comme le fait BDS.
+      const compressed = this.compressBatch(batch);
+      plaintext = Uint8Array.from([compressed.header, ...compressed.data]);
       const checksum = packetChecksum(plaintext, this.sendCounter, this.secretKey!);
       this.sendCounter += 1n;
       const payload = this.cipher.encrypt(Uint8Array.from([...plaintext, ...checksum]));
       return Uint8Array.from([BATCH_HEADER, ...payload]);
     }
 
-    const shouldCompress = this.compressionReady && batch.length > this.threshold;
     if (this.compressionReady && this.compressorInHeader) {
-      plaintext = shouldCompress ? Uint8Array.from([COMPRESSED, ...deflateRaw(batch)]) : Uint8Array.from([UNCOMPRESSED, ...batch]);
+      const compressed = this.compressBatch(batch);
+      plaintext = Uint8Array.from([compressed.header, ...compressed.data]);
+    } else if (this.compressionReady) {
+      const compressed = this.compressBatch(batch);
+      plaintext = compressed.header === UNCOMPRESSED ? batch : compressed.data;
     } else {
-      plaintext = shouldCompress ? deflateRaw(batch) : batch;
+      plaintext = batch;
     }
     return Uint8Array.from([BATCH_HEADER, ...plaintext]);
   }
 
   /** Charge utile RakNet → paquets. */
   decode(payload: Uint8Array): Uint8Array[] {
-    if (payload.length === 0 || payload[0] !== BATCH_HEADER) throw new Error(`trame Bedrock invalide (0x${payload[0]?.toString(16)})`);
+    if (payload.length === 0 || payload[0] !== BATCH_HEADER) {
+      throw new Error(`trame Bedrock invalide (0x${payload[0]?.toString(16)})`);
+    }
     let body = payload.subarray(1);
 
     if (this.cipher) {
@@ -124,14 +179,17 @@ export class BedrockFraming {
       if (body.length === 0) return [];
       const header = body[0];
       const data = body.subarray(1);
-      if (header === COMPRESSED) return readVarInts(inflateRaw(data));
+      if (header === COMPRESSED) return readVarInts(inflateAny(data));
+      if (header === SNAPPY) return readVarInts(snappyDecompress(data));
       if (header === UNCOMPRESSED) return readVarInts(data);
       throw new Error(`compresseur inconnu : ${header}`);
     }
 
     if (this.compressionReady) {
+      if (this.algorithm === 'none') return readVarInts(body);
+      if (this.algorithm === 'snappy') return readVarInts(snappyDecompress(body));
       try {
-        return readVarInts(inflateRaw(body));
+        return readVarInts(inflateAny(body));
       } catch {
         return readVarInts(body);
       }

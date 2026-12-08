@@ -38,6 +38,17 @@ describe('client Bedrock authentifié', () => {
     ]);
   });
 
+  it('demande network_settings avec le protocole exact du serveur', () => {
+    const client = new SpyClient();
+    (client as any).protocolVersion = 785;
+
+    (client as any).requestNetworkSettings();
+
+    expect(client.sent).toEqual([
+      { name: 'request_network_settings', params: { client_protocol: 785 } },
+    ]);
+  });
+
   it('passe en jeu à la réception de start_game', () => {
     const client = new SpyClient();
     const spawns: SpawnState[] = [];

@@ -107,6 +107,8 @@ le premier datagramme à 1400 est perdu ; la session affiche les IDs `0x05` à `
 Le `0x07` reprend le MTU du `0x06`, n'envoie le cookie de sécurité que si le
 serveur l'annonce et fait exactement 34 ou 39 octets ; après timeout `0x06`/`0x08`,
 le mode auto bascule sur NetherNet et l'erreur contient le dump hexadécimal.
+Les trames `0xFE` sont brutes avant `network_settings`, puis décompressées
+(deflate/zlib, snappy ou none) avant la lecture des longueurs VarInt.
 
 L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
 `XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,

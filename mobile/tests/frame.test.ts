@@ -1,0 +1,78 @@
+import { deflate } from 'pako';
+import { describe, expect, it } from 'vitest';
+import { BATCH_HEADER, BedrockFraming, readVarInts } from '../src/bedrock/frame';
+
+function batch(...packets: Uint8Array[]): Uint8Array {
+  const body: number[] = [];
+  for (const packet of packets) {
+    body.push(packet.length, ...packet);
+  }
+  return Uint8Array.from(body);
+}
+
+describe('trame Bedrock 0xFE', () => {
+  it('lit les sous-paquets bruts avant network_settings', () => {
+    const framing = new BedrockFraming();
+    const packet = Uint8Array.from([0x8f, 0x01, 0x02, 0x03]);
+    const wire = framing.encode(packet);
+
+    expect(wire[0]).toBe(BATCH_HEADER);
+    expect(wire[1]).toBe(packet.length);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('applique le seuil et l’algorithme après network_settings', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'deflate');
+    const packet = Uint8Array.from([0x01, 0x02, 0x03, 0x04]);
+    const wire = framing.encode(packet);
+
+    expect(wire[1]).toBe(0x00);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('respecte le seuil avec l’en-tête non compressé', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(1_024, 'deflate');
+    const packet = Uint8Array.from([0x01, 0x02, 0x03]);
+    const wire = framing.encode(packet);
+
+    expect(wire[1]).toBe(0xff);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('accepte l’algorithme none (0xFF)', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 0xff);
+    const packet = Uint8Array.from([0x01, 0x02, 0x03]);
+    const wire = framing.encode(packet);
+
+    expect(framing.compressionAlgorithm).toBe('none');
+    expect(wire[1]).toBe(0xff);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('décompresse snappy', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'snappy');
+    const packet = Uint8Array.from([0x01, 0x02, 0x03, 0x04]);
+    const wire = framing.encode(packet);
+
+    expect(wire[1]).toBe(0x01);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('accepte un flux zlib en plus du deflate brut', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'deflate');
+    const packet = Uint8Array.from([0x8f, 0x01, 0x02]);
+    const payload = Uint8Array.from([BATCH_HEADER, 0x00, ...deflate(batch(packet))]);
+
+    expect(framing.decode(payload)).toEqual([packet]);
+  });
+
+  it('refuse un lot tronqué avec un offset explicite', () => {
+    expect(() => readVarInts(Uint8Array.from([0x05, 0x01]))).toThrow(/lot Bedrock tronqué/);
+    expect(() => readVarInts(Uint8Array.from([0x80]))).toThrow(/VarInt/);
+  });
+});

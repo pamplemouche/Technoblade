@@ -31,7 +31,11 @@ export interface BedrockServerInfo {
 
 function writeBigInt64(value: bigint): Uint8Array {
   const bytes = new Uint8Array(8);
-  new DataView(bytes.buffer).setBigUint64(0, BigInt.asUintN(64, value), false);
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setBigUint64(
+    0,
+    BigInt.asUintN(64, value),
+    false,
+  );
   return bytes;
 }
 

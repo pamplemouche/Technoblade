@@ -80,6 +80,17 @@ le mode `auto` bascule sur NetherNet avec l'identité Xbox signée au lieu
 d'abandonner sur une erreur RakNet `0x8`. Le timeout inclut le dump hexadécimal
 du `0x06` reçu et du `0x07` envoyé.
 
+### Trame `0xFE` et compression
+
+Avant `network_settings` (`0x8F`), le lot `0xFE` est lu brut : chaque
+sous-paquet est préfixé par sa longueur VarInt. `request_network_settings`
+(`0xC1`) utilise le protocole exact du `UnconnectedPong` (`0x1C`), pas la
+version du schéma embarqué. Après `0x8F`, le client lit le seuil (`uint16LE`) et
+l'algorithme (`0x00` deflate/zlib, `0x01` snappy, `0xFF` none), puis retire
+l'octet d'algorithme du lot avant de lire les VarInt. Toutes les vues binaires
+sont bornées (`byteOffset`/`byteLength`) et une erreur de décodage indique
+l'identifiant du paquet, les offsets et les 16 premiers octets.
+
 ## Le cerveau
 
 `src/brain` répond dans cet ordre :
@@ -141,7 +152,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-230 tests actifs et 4 ignorés.
+242 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -172,7 +183,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             230 tests actifs
+tests/             242 tests actifs
 ```
 
 ## Limites

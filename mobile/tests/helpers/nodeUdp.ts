@@ -90,7 +90,7 @@ export async function startFakeBedrockServer(
     const text = new TextEncoder().encode(advertisement);
     const pong = new Uint8Array(1 + 8 + 8 + 16 + 2 + text.length);
     pong[0] = 0x1c;
-    const view = new DataView(pong.buffer);
+    const view = new DataView(pong.buffer, pong.byteOffset, pong.byteLength);
     view.setBigUint64(1, BigInt(Date.now()), false); // écho du temps
     view.setBigUint64(9, guid, false);
     pong.set(RAKNET_MAGIC, 17);
