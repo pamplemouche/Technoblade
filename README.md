@@ -102,6 +102,8 @@ utilise le port 19132. NetherNet exige le jeton
 multiplayer des services Minecraft et une assertion SDP `a=identity` ; la
 réponse du serveur est vérifiée avant la connexion WebRTC. Un serveur
 **hors ligne** (`online-mode=false`) reste joignable en RakNet sans compte.
+Sur iOS, le socket est lié en IPv4 et le handshake RakNet retente à MTU 1200 si
+le premier datagramme à 1400 est perdu ; la session affiche les IDs `0x05` à `0x08`.
 
 L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
 `XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,

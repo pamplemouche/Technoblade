@@ -36,6 +36,10 @@ export const PACKET = {
 
 /** Version du protocole RakNet utilisée par Bedrock depuis 1.19. */
 export const RAKNET_PROTOCOL_VERSION = 11;
+/** MTU initial : évite la fragmentation UDP des opérateurs sur iOS. */
+export const RAKNET_MAX_MTU = 1400;
+/** Repli si le routeur/opérateur jette encore le premier datagramme. */
+export const RAKNET_FALLBACK_MTU = 1200;
 
 export const RELIABILITY = {
   unreliable: 0,
@@ -398,8 +402,20 @@ export interface RakNetOptions {
   timeoutMs?: number;
   guid?: bigint;
   protocolVersion?: number;
+  /** Trace les paquets 0x05..0x08 pour l'écran de session. */
+  onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
   /** Réglages fins de la couche fiable (tests : renvois rapides). */
   layer?: Partial<LayerOptions>;
+}
+
+export class RakNetTimeoutError extends Error {
+  readonly packetId: number;
+
+  constructor(packetId: number, message: string) {
+    super(message);
+    this.name = 'RakNetTimeoutError';
+    this.packetId = packetId;
+  }
 }
 
 /**
@@ -423,15 +439,19 @@ export class RakNetClient {
   private readonly timeoutMs: number;
   private protocolVersion: number;
   private readonly layerOptions: Partial<LayerOptions>;
+  private readonly onHandshakePacket?: (packetId: number, direction: 'in' | 'out') => void;
+  private readonly handshakeTrace: string[] = [];
+  private handshakeMtu = RAKNET_MAX_MTU;
 
   onGamePacket: (payload: Uint8Array) => void = () => undefined;
   onClose: (reason: string) => void = () => undefined;
 
   constructor(private readonly socket: UdpSocket, options: RakNetOptions = {}) {
     this.guid = options.guid ?? BigInt(`0x${Math.floor(Math.random() * Number.MAX_SAFE_INTEGER).toString(16)}`);
-    this.mtu = options.mtu ?? 1400;
+    this.mtu = Math.min(options.mtu ?? RAKNET_MAX_MTU, RAKNET_MAX_MTU);
     this.timeoutMs = options.timeoutMs ?? 3_000;
     this.protocolVersion = options.protocolVersion ?? RAKNET_PROTOCOL_VERSION;
+    this.onHandshakePacket = options.onHandshakePacket;
     this.layerOptions = options.layer ?? {};
   }
 
@@ -448,33 +468,56 @@ export class RakNetClient {
   }
 
   async connect(host: string, port: number, address?: string): Promise<RakNetConnection> {
-    this.host = host;
-    this.port = port;
+    // Une fois l'IPv4 connue (pong RakNet ou Realm), on envoie tout à cette
+    // adresse littérale : iOS ne doit pas résoudre un nom en IPv6 sur un
+    // socket AF_INET.
     const numeric = address ?? host;
+    this.host = numeric;
+    this.port = port;
     this.socket.onMessage((message) => this.onMessage(message.bytes));
     this.socket.onError((error) => this.fail(error.message));
 
-    const negotiated = await this.step(
-      PACKET.OPEN_CONNECTION_REPLY_1,
-      () => this.sendRaw(this.request1()),
-      (reader) => {
-        reader.skip(16); // magic
-        reader.u64be(); // guid du serveur
-        reader.u8(); // chiffrement
-        return reader.u16be();
-      },
-    );
+    const candidates = [Math.min(this.mtu, RAKNET_MAX_MTU)];
+    if (candidates[0] > RAKNET_FALLBACK_MTU) candidates.push(RAKNET_FALLBACK_MTU);
+
+    let negotiated = 0;
+    let attemptedMtu = candidates[0];
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      this.handshakeMtu = candidate;
+      try {
+        negotiated = await this.step(
+          PACKET.OPEN_CONNECTION_REPLY_1,
+          () => this.sendRaw(this.request1(candidate)),
+          (reader) => {
+            reader.skip(16); // magic
+            reader.u64be(); // guid du serveur
+            reader.u8(); // chiffrement
+            return reader.u16be();
+          },
+        );
+        attemptedMtu = candidate;
+        break;
+      } catch (error) {
+        // 1400 peut être fragmenté/jeté par un opérateur iOS : on retente une
+        // seule fois à 1200. Une erreur de parsing, elle, ne se réessaie pas.
+        if (!(error instanceof RakNetTimeoutError) || index === candidates.length - 1) throw error;
+      }
+    }
+    negotiated = Math.min(negotiated, attemptedMtu);
 
     const reply = await this.step(
       PACKET.OPEN_CONNECTION_REPLY_2,
-      () =>
+      () => {
+        this.traceHandshake(PACKET.OPEN_CONNECTION_REQUEST_2, 'out');
         this.sendRaw(
           concatBytes(
             new ByteWriter().u8(PACKET.OPEN_CONNECTION_REQUEST_2).bytes(RAKNET_MAGIC).toBytes(),
             encodeAddress(numeric, port, true),
             new ByteWriter().u16be(negotiated).u64be(this.guid).toBytes(),
           ),
-        ),
+        );
+      },
       (reader) => {
         reader.skip(16);
         const serverGuid = reader.u64be();
@@ -487,7 +530,7 @@ export class RakNetClient {
 
     // Certains serveurs renvoient la taille du datagramme reçu (MTU + 28) :
     // on plafonne pour ne jamais dépasser la taille réellement utilisable.
-    const mtu = Math.min(reply.mtu, 1400);
+    const mtu = Math.min(reply.mtu, attemptedMtu, RAKNET_MAX_MTU);
 
     // La suite du handshake passe par la couche fiable : `Connection Request
     // Accepted` arrive encapsulé dans un datagramme, pas en message brut.
@@ -529,12 +572,27 @@ export class RakNetClient {
 
   // MARK: - Messages non connectés
 
-  private request1(): Uint8Array {
-    const padding = new Uint8Array(Math.max(0, this.mtu - 46));
+  private request1(mtu: number): Uint8Array {
+    const capped = Math.min(mtu, RAKNET_MAX_MTU);
+    // 18 octets RakNet + 28 octets IP/UDP : le datagramme IP fait `capped`.
+    const padding = new Uint8Array(Math.max(0, capped - 46));
+    this.traceHandshake(PACKET.OPEN_CONNECTION_REQUEST_1, 'out');
     return concatBytes(
       new ByteWriter().u8(PACKET.OPEN_CONNECTION_REQUEST_1).bytes(RAKNET_MAGIC).u8(this.protocolVersion).toBytes(),
       padding,
     );
+  }
+
+  private traceHandshake(packetId: number, direction: 'in' | 'out'): void {
+    if (direction === 'out' && packetId !== PACKET.OPEN_CONNECTION_REQUEST_1 && packetId !== PACKET.OPEN_CONNECTION_REQUEST_2) {
+      return;
+    }
+    this.handshakeTrace.push(`${direction === 'in' ? '←' : '→'} 0x${packetId.toString(16).padStart(2, '0')}`);
+    this.onHandshakePacket?.(packetId, direction);
+  }
+
+  private handshakeSummary(): string {
+    return this.handshakeTrace.length > 0 ? ` Handshake : ${this.handshakeTrace.join(' ')}` : '';
   }
 
   private newIncoming(requestTime: bigint): Uint8Array {
@@ -552,7 +610,12 @@ export class RakNetClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting = null;
-        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60)`));
+        reject(
+          new RakNetTimeoutError(
+            expected,
+            `pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60).${this.handshakeSummary()}`,
+          ),
+        );
       }, this.timeoutMs);
 
       this.waiting = (bytes) => {
@@ -583,11 +646,14 @@ export class RakNetClient {
   private onMessage(bytes: Uint8Array): void {
     if (this.closed || bytes.length === 0) return;
     const id = bytes[0];
+    // Pendant le handshake, tout paquet entrant inattendu (0x15, 0x19, …)
+    // doit apparaître dans la trace : c'est souvent la seule explication.
+    if (!this.layer) this.traceHandshake(id, 'in');
 
     // Le serveur annonce la version RakNet qu'il accepte : on la reprend.
     if (id === PACKET.INCOMPATIBLE_PROTOCOL_VERSION && bytes.length >= 2 && this.waiting) {
       this.protocolVersion = bytes[1];
-      this.sendRaw(this.request1());
+      this.sendRaw(this.request1(this.handshakeMtu));
       return;
     }
 
@@ -619,7 +685,12 @@ export class RakNetClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.payloadWaiter = null;
-        reject(new Error(`pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60)`));
+        reject(
+          new RakNetTimeoutError(
+            expected,
+            `pas de réponse RakNet (paquet 0x${expected.toString(16)} attendu ; UDP bloqué, serveur fermé ou serveur NetherNet depuis Bedrock 26.60).${this.handshakeSummary()}`,
+          ),
+        );
       }, this.timeoutMs);
 
       this.payloadWaiter = (payload) => {

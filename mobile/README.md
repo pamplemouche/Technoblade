@@ -68,6 +68,12 @@ NetherNet utilise `react-native-webrtc` : il faut une **development build**
 
 Le transport retenu est affiché dans la session (`RakNet` ou `NetherNet`).
 
+Sur iOS, le socket UDP est lié explicitement à `0.0.0.0` (`AF_INET`) et le
+handshake RakNet démarre avec un MTU de 1400, puis retente à 1200 si le premier
+datagramme ne reçoit pas de `0x06`. Le détail de session affiche les paquets
+`0x05`/`0x06`/`0x07`/`0x08` reçus et envoyés, ce qui rend un timeout ou un
+`0x15`/`0x19` du serveur visible dans l'UI.
+
 ## Le cerveau
 
 `src/brain` répond dans cet ordre :
@@ -160,7 +166,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             205 tests actifs
+tests/             224 tests actifs
 ```
 
 ## Limites

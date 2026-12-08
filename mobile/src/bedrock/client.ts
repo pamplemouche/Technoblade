@@ -154,6 +154,8 @@ export class BedrockClient {
   private nextCobwebAt = 0;
   private cobwebUntil = 0;
   private cobwebSide = 1;
+  /** Dernière trace 0x05..0x08, visible dans le détail de session. */
+  private handshakeTrace = '';
 
   status: BedrockStatus = 'idle';
   transport: BedrockTransportKind | '' = '';
@@ -182,6 +184,7 @@ export class BedrockClient {
 
   async connect(options: BedrockClientOptions): Promise<void> {
     this.setStatus('connecting');
+    this.handshakeTrace = '';
     let transport: 'auto' | BedrockTransportKind = options.transport ?? 'auto';
     let socket: UdpSocket | null = null;
     let address = options.address;
@@ -286,10 +289,24 @@ export class BedrockClient {
     if (transport === 'raknet') {
       if (!socket) throw new Error('socket RakNet indisponible');
       this.socket = socket;
-      const raknet = new RakNetClient(socket, { mtu: 1400, timeoutMs: 8_000 });
+      const trace: string[] = [];
+      const raknet = new RakNetClient(socket, {
+        mtu: 1400,
+        timeoutMs: 8_000,
+        onHandshakePacket: (packetId, direction) => {
+          trace.push(`${direction === 'in' ? 'reçu' : 'envoyé'} 0x${packetId.toString(16).padStart(2, '0')}`);
+          this.handshakeTrace = trace.join(' → ');
+          this.setStatus('connecting', `RakNet handshake : ${this.handshakeTrace}`);
+        },
+      });
       this.raknet = raknet;
       raknet.onGamePacket = (payload) => this.handlePayload(payload);
-      raknet.onClose = (reason) => this.fail(new Error(`RakNet fermé : ${reason}`));
+      raknet.onClose = (reason) =>
+        this.fail(
+          new Error(
+            `RakNet fermé : ${reason}${this.handshakeTrace ? ` (handshake : ${this.handshakeTrace})` : ''}`,
+          ),
+        );
       await raknet.connect(host, port, address);
     } else {
       const nether = new NetherNetClient();

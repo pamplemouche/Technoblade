@@ -43,7 +43,9 @@ class DeviceUdpSocket implements UdpSocket {
         resolve();
       });
       this.socket.once('error', reject);
-      this.socket.bind(0);
+      // AF_INET explicite : sur iOS, un bind sans adresse peut ouvrir un
+      // socket dual-stack et les réponses UDP IPv4 du serveur sont perdues.
+      this.socket.bind(0, '0.0.0.0');
     });
   }
 
