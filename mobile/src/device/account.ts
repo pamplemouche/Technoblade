@@ -67,7 +67,9 @@ export class AccountStore {
   async fresh(): Promise<Account> {
     const account = this.account ?? (await this.load());
     if (!account) throw new AuthError('account', 'Compte Microsoft non connecté : reconnectez le compte.');
-    const stale = !account.obtainedAt || !account.xblToken || Date.now() - account.obtainedAt >= STALE_MS;
+    const missingIdentity = !account.gamertag || !account.xuid;
+    const stale =
+      !account.obtainedAt || !account.xblToken || missingIdentity || Date.now() - account.obtainedAt >= STALE_MS;
     if (!stale) return account;
     if (!account.refreshToken) {
       if (!account.xblToken) {

@@ -84,7 +84,8 @@ Quatre étapes, toutes dans le téléphone :
    `00000000402b5328` est un client Live Connect ; le point d'entrée Entra ID ne
    le connaît pas (`AADSTS700016`).
 2. **XSTS deux fois** : audience `https://pocket.realms.minecraft.net/` pour l'API
-   des Realms, audience `https://multiplayer.minecraft.net/` pour le jeu.
+   des Realms, audience `https://multiplayer.minecraft.net/` pour le jeu et les
+   claims `xid`/`gtg`. Si `gtg` manque, repli sur `profile.xboxlive.com`.
 3. **Chaîne signée par Mojang** : `POST multiplayer.minecraft.net/authentication`
    avec l'en-tête `XBL3.0 x=<uhs>;<xsts>` et notre clé publique P-384.
 4. **RakNet ou NetherNet + login** selon `networkProtocol` de

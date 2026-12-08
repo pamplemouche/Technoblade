@@ -139,6 +139,11 @@ du client natif — le corriger dans `mobile/src/bedrock`.
   répondent `AADSTS700016`.
 - Un `Account` garde le jeton Xbox brut (`xblToken`) : Bedrock demande **deux**
   audiences XSTS (Realms et `multiplayer.minecraft.net`). Ne pas jeter ce champ.
+- L'audience `multiplayer.minecraft.net` porte `xid`/`gtg` ; si `gtg` manque,
+  `profile.xboxlive.com` (XSTS `http://xboxlive.com`) le complète. XUID et
+  Gamertag sont persistés dans `Account` et affichés dès la connexion.
+- `react-native-get-random-values` est importé en ligne 1 de `index.js` :
+  Hermes n'a pas `crypto.getRandomValues`, et `@noble/curves` en a besoin.
 - La chaîne Mojang porte la clé publique du client : générer la paire **avant**
   l'appel à `multiplayer.minecraft.net/authentication` et la passer au client
   (`BedrockClientOptions.keys`), sinon le serveur refuse le jeton de données.
