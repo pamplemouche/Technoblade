@@ -17,7 +17,7 @@
  */
 
 import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
-import { BedrockCodec, LATEST_PROTOCOL_VERSION, Packet, schemaForProtocol } from './codec';
+import { BedrockCodec, LATEST_PROTOCOL_VERSION, Packet, readPacketId, schemaForProtocol } from './codec';
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
@@ -125,6 +125,21 @@ const CHUNK_RADIUS = 5;
 
 function isAternosHost(host: string): boolean {
   return /(^|\.)aternos\.me$/i.test(host.trim().replace(/\.$/, ''));
+}
+
+// Définitions statiques volumineuses et sans intérêt pour l'agent : les parser
+// en JS coûte plusieurs mégaoctets de tas sur iOS.
+const HEAVY_PACKET_IDS = new Set([
+  52, // crafting_data
+  119, // available_entity_identifiers (AvailableActorIdentifiers)
+  122, // biome_definition_list
+  145, // creative_content
+  301, // compressed_biome_definitions
+  302, // trim_data
+]);
+
+export function isHeavyPacket(packet: Uint8Array): boolean {
+  return HEAVY_PACKET_IDS.has(readPacketId(packet));
 }
 
 export class BedrockClient {
@@ -1169,6 +1184,7 @@ export class BedrockClient {
   }
 
   private handlePacket(packet: Uint8Array): void {
+    if (isHeavyPacket(packet)) return;
     let decoded: Packet;
     try {
       decoded = this.codec!.decode(packet);

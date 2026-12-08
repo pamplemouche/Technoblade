@@ -1,6 +1,6 @@
-import { deflate } from 'pako';
+import { deflate, deflateRaw } from 'pako';
 import { describe, expect, it } from 'vitest';
-import { BATCH_HEADER, BedrockFraming, readVarInts } from '../src/bedrock/frame';
+import { BATCH_HEADER, BedrockFraming, MAX_BATCH_BYTES, readVarInts } from '../src/bedrock/frame';
 
 function batch(...packets: Uint8Array[]): Uint8Array {
   const body: number[] = [];
@@ -69,6 +69,27 @@ describe('trame Bedrock 0xFE', () => {
     const payload = Uint8Array.from([BATCH_HEADER, 0x00, ...deflate(batch(packet))]);
 
     expect(framing.decode(payload)).toEqual([packet]);
+  });
+
+  it('décompresse le header 0x00 même si le protocole ne l’annonçait pas', () => {
+    const framing = new BedrockFraming({ compressorInHeader: false });
+    framing.setCompression(0, 'deflate');
+    const packet = Uint8Array.from([0x8f, 0x01, 0x02]);
+    const payload = Uint8Array.from([BATCH_HEADER, 0x00, ...deflateRaw(batch(packet))]);
+
+    expect(framing.decode(payload)).toEqual([packet]);
+  });
+
+  it('refuse un sous-paquet VarInt de plus de 8 Mo', () => {
+    expect(() => readVarInts(Uint8Array.from([0x81, 0x80, 0x80, 0x04]))).toThrow(/8 Mo/);
+  });
+
+  it('refuse une décompression de plus de 8 Mo', () => {
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'deflate');
+    const payload = Uint8Array.from([BATCH_HEADER, 0x00, ...deflateRaw(new Uint8Array(MAX_BATCH_BYTES + 1))]);
+
+    expect(() => framing.decode(payload)).toThrow(/8 Mo/);
   });
 
   it('refuse un lot tronqué avec un offset explicite', () => {

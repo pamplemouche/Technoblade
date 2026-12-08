@@ -110,7 +110,9 @@ le mode auto bascule sur NetherNet et l'erreur contient le dump hexadécimal.
 Les trames `0xFE` sont brutes avant `network_settings`, puis décompressées
 (deflate/zlib, snappy ou none) avant la lecture des longueurs VarInt. Le
 `0x8F` de 6 octets et les `ConnectionRequestAccepted` à 10 adresses internes
-sont acceptés ; les fragments RakNet sont réassemblés avant décodage.
+sont acceptés ; les fragments RakNet sont réassemblés avant décodage. Les lots
+et les sorties de décompression sont plafonnés à 8 Mo, et les définitions
+statiques volumineuses ne sont pas parsées.
 
 L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
 `XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,

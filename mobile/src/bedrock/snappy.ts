@@ -1,3 +1,5 @@
+import { MAX_BATCH_BYTES } from './limits';
+
 /**
  * Snappy brut (format Bedrock) : longueur décompressée en varint, puis des
  * littéraux et des copies. Le compresseur ne produit que des littéraux : c'est
@@ -39,6 +41,9 @@ function readLittle(bytes: Uint8Array, offset: number, count: number): number {
 
 export function snappyDecompress(bytes: Uint8Array): Uint8Array {
   const header = readUvarint(bytes, 0);
+  if (header.value > MAX_BATCH_BYTES) {
+    throw new Error(`snappy : sortie de ${header.value} octets (plafond 8 Mo)`);
+  }
   const output = new Uint8Array(header.value);
   let input = header.offset;
   let written = 0;
