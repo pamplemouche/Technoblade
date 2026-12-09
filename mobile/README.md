@@ -101,6 +101,11 @@ décompression et aux réassemblages RakNet ; les définitions statiques
 RakNet fragmentées (`0x10`) sont stockées par `splitID`, réassemblées dans
 l'ordre `splitIndex`, et livrées seulement une fois complètes.
 
+Le login utilise le protocole exact annoncé par `UnconnectedPong`, pas celui du
+schéma embarqué. L'UUID de `extraData.identity` est normalisé en RFC-4122 v4 et
+`XUID` est toujours une chaîne. La chaîne Mojang est validée (`extraData`
+présent, UUID valide, racine en tête) avant d'être envoyée.
+
 ## Le cerveau
 
 `src/brain` répond dans cet ordre :
@@ -162,7 +167,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-250 tests actifs et 4 ignorés.
+253 tests actifs et 4 ignorés.
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -193,7 +198,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             250 tests actifs
+tests/             253 tests actifs
 ```
 
 ## Limites

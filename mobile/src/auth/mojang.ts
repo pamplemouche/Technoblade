@@ -12,6 +12,7 @@
  */
 
 import { KeyPair, decodeJwt } from '../bedrock/crypto';
+import { parseUuid } from '../bedrock/uuid';
 import { MULTIPLAYER_RELYING_PARTY } from './microsoft';
 
 export { MULTIPLAYER_RELYING_PARTY };
@@ -79,6 +80,33 @@ export async function fetchMinecraftChain(request: ChainRequest): Promise<string
   const last = decodeJwt(chain[chain.length - 1]);
   if (String(last.payload.identityPublicKey ?? '') !== request.keys.publicKeyDer) {
     throw new MinecraftAuthError('malformed', 'la chaîne ne porte pas notre clé publique');
+  }
+
+  const decoded = chain.map((token) => decodeJwt(token));
+  const withExtraData = decoded.find((token) => token.payload.extraData);
+  const extra = withExtraData?.payload.extraData;
+  if (!extra || typeof extra !== 'object') {
+    throw new MinecraftAuthError('malformed', 'extraData absent de la chaîne Mojang');
+  }
+  try {
+    parseUuid(String(extra.identity ?? ''));
+  } catch {
+    throw new MinecraftAuthError('malformed', 'identité UUID invalide dans extraData');
+  }
+  if (typeof extra.displayName !== 'string' || extra.displayName.length === 0) {
+    throw new MinecraftAuthError('malformed', 'displayName absent de extraData');
+  }
+  if (typeof extra.XUID !== 'string' || extra.XUID.length === 0) {
+    throw new MinecraftAuthError('malformed', 'XUID absent de extraData');
+  }
+
+  // Mojang renvoie normalement la racine en premier ; si un proxy la place
+  // ailleurs, on remet la première autorité sans extraData en tête.
+  const rootIndex = decoded.findIndex((token) => token.payload.certificateAuthority === true && !token.payload.extraData);
+  if (rootIndex > 0) {
+    const clientIndex = decoded.findIndex((token) => token.payload.extraData);
+    const rest = chain.filter((_, index) => index !== rootIndex && index !== clientIndex);
+    return [chain[rootIndex], ...rest, ...(clientIndex >= 0 ? [chain[clientIndex]] : [])];
   }
   return chain;
 }

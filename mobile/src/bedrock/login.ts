@@ -9,7 +9,7 @@
 
 import skinData from '../../assets/bedrock/skin.json';
 import { KeyPair, base64Decode, deriveSessionKeys, signJwt, verifyJwtSignature } from './crypto';
-import { randomUuid } from './uuid';
+import { normalizeUuid, randomUuid } from './uuid';
 
 export interface Profile {
   /** Pseudonyme affiché. */
@@ -50,10 +50,10 @@ export function buildIdentityChain(options: LoginOptions): string {
   return signJwt(
     {
       extraData: {
-        displayName: profile.name,
-        identity: profile.uuid,
+        displayName: profile.name || 'Technoblade',
+        identity: normalizeUuid(profile.uuid),
         titleId: TITLE_ID,
-        XUID: profile.xuid ?? '0',
+        XUID: String(profile.xuid ?? '0'),
       },
       certificateAuthority: true,
       identityPublicKey: keys.publicKeyDer,

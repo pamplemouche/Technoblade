@@ -19,6 +19,14 @@ export function stringifyUuid(bytes: Uint8Array): string {
   return out;
 }
 
+export function normalizeUuid(value: string): string {
+  try {
+    return stringifyUuid(parseUuid(value));
+  } catch {
+    return randomUuid();
+  }
+}
+
 export function parseUuid(value: string): Uint8Array {
   const hex = value.replace(/-/g, '');
   if (hex.length !== 32 || !/^[0-9a-fA-F]+$/.test(hex)) throw new Error(`UUID invalide : ${value}`);

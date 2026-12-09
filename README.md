@@ -112,7 +112,8 @@ Les trames `0xFE` sont brutes avant `network_settings`, puis décompressées
 `0x8F` de 6 octets et les `ConnectionRequestAccepted` à 10 adresses internes
 sont acceptés ; les fragments RakNet sont réassemblés avant décodage. Les lots
 et les sorties de décompression sont plafonnés à 8 Mo, et les définitions
-statiques volumineuses ne sont pas parsées.
+statiques volumineuses ne sont pas parsées. Le login utilise le protocole
+négocié du Pong et une chaîne Mojang validée (racine en tête, UUID/XUID).
 
 L'API Realms n'utilise pas un `Bearer` OAuth : l'en-tête est
 `XBL3.0 x=<user-hash>;<XSTS>`, et la jointure est un `GET`. Sur le **web**,

@@ -248,7 +248,17 @@ export class BedrockCodec {
   }
 
   encode(name: string, params: Record<string, any> = {}): Uint8Array {
-    const buffer: Buffer = this.proto.createPacketBuffer('mcpe_packet', { name, params });
+    let outgoing = params;
+    if (name === 'resource_pack_client_response') {
+      const status = params.response_status ?? params.response_status_name;
+      outgoing = {
+        ...params,
+        ...(status !== undefined ? { response_status: status } : {}),
+        response_status_name: params.response_status_name ?? status,
+        resourcepackids: params.resourcepackids ?? [],
+      };
+    }
+    const buffer: Buffer = this.proto.createPacketBuffer('mcpe_packet', { name, params: outgoing });
     return Uint8Array.from(buffer);
   }
 

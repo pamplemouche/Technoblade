@@ -85,6 +85,12 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - **Définitions statiques** : `crafting_data`, `available_entity_identifiers`,
   `biome_definition_list`, `creative_content`, `compressed_biome_definitions`
   et `trim_data` sont ignorés avant `codec.decode`.
+- **Login** : `protocol_version` = protocole négocié du Pong (jamais celui du
+  schéma) ; `extraData.identity` UUID RFC-4122, `XUID` chaîne ; chaîne Mojang
+  validée avec la racine en tête.
+- **Resource pack response** : `response_status` + `response_status_name` (le
+  schéma 1.26.60 l'exige) et `resourcepackids: []` sont normalisés dans
+  `BedrockCodec.encode`.
 - **DataView** : toujours `new DataView(u8.buffer, u8.byteOffset, u8.byteLength)`
   (jamais le buffer poolé entier) ; `ByteReader` et les lots ont des bornes
   explicites, et les erreurs de paquet donnent ID, offsets et 16 octets hex.
