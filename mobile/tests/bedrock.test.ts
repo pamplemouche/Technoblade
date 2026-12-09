@@ -61,6 +61,19 @@ describe('unconnected ping — RakNet', () => {
     expect(server.received[0][0]).toBe(0x01);
   });
 
+  it('lit le protocole réellement annoncé par 2b2tPE', () => {
+    const text = 'MCPE;∞ Infinite Games;419;1.20;460;461;1917146152;;Survival;1;19132;19132;';
+    const encoded = new TextEncoder().encode(text);
+    const packet = new Uint8Array(1 + 8 + 8 + 16 + 2 + encoded.length);
+    packet[0] = 0x1c;
+    packet.set(encodePing(0n, 0n).subarray(9, 25), 17); // magic RakNet
+    packet[33] = (encoded.length >> 8) & 0xff;
+    packet[34] = encoded.length & 0xff;
+    packet.set(encoded, 35);
+
+    expect(decodePong(packet)).toMatchObject({ protocolVersion: 419, version: '1.20' });
+  });
+
   it('distingue une IPv4 d’un nom d’hôte pour RakNet', () => {
     expect(isIpv4Literal('51.79.1.2')).toBe(true);
     expect(isIpv4Literal('192.168.1.20')).toBe(true);

@@ -217,6 +217,154 @@ function hexPreview(bytes: Uint8Array): string {
   return Array.from(bytes.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join(' ');
 }
 
+class PacketCursor {
+  offset: number;
+
+  constructor(
+    private readonly bytes: Uint8Array,
+    start = 0,
+  ) {
+    this.offset = start;
+  }
+
+  get remaining(): number {
+    return this.bytes.length - this.offset;
+  }
+
+  private ensure(count: number): void {
+    if (count < 0 || this.offset + count > this.bytes.length) {
+      throw new Error(`inventory_content tronqué à l’offset ${this.offset}`);
+    }
+  }
+
+  u8(): number {
+    this.ensure(1);
+    return this.bytes[this.offset++];
+  }
+
+  u16le(): number {
+    this.ensure(2);
+    const value = this.bytes[this.offset] | (this.bytes[this.offset + 1] << 8);
+    this.offset += 2;
+    return value;
+  }
+
+  i16le(): number {
+    const value = this.u16le();
+    return value > 0x7fff ? value - 0x1_0000 : value;
+  }
+
+  varuint(): number {
+    const parsed = readVarInt(this.bytes, this.offset);
+    this.offset = parsed.offset;
+    return parsed.value;
+  }
+
+  zigzag32(): number {
+    const raw = this.varuint();
+    return (raw >>> 1) ^ -(raw & 1);
+  }
+
+  take(count: number): Uint8Array {
+    this.ensure(count);
+    const slice = this.bytes.subarray(this.offset, this.offset + count);
+    this.offset += count;
+    return slice;
+  }
+}
+
+/**
+ * L’ancien format d’objet (≤ 1.21.70) commence par un marqueur `0xFFFF`
+ * (NBT présent) ou `0x0000` (absent). Le format 1.21.50+ observé sur CubeCraft
+ * n’a plus ce marqueur : le NBT (ou les composants) suit directement, encadré
+ * par la longueur VarInt du champ `extra`.
+ */
+function decodeItemExtra(payload: Uint8Array): Record<string, unknown> {
+  if (payload.length === 0) return {};
+  const marker = payload.length >= 2 ? payload[0] | (payload[1] << 8) : -1;
+  if (marker === 0) return {};
+  if (marker === 0xffff) {
+    try {
+      const { value } = readNetworkNbt(payload, Math.min(3, payload.length), false);
+      return { nbt: value, can_place_on: [], can_destroy: [] };
+    } catch {
+      return { raw: payload };
+    }
+  }
+  for (const start of [0, 1]) {
+    for (const network of [false, true]) {
+      if (start >= payload.length) continue;
+      try {
+        const { value } = readNetworkNbt(payload, start, network);
+        return { nbt: value, can_place_on: [], can_destroy: [] };
+      } catch {
+        // essaie la variante suivante
+      }
+    }
+  }
+  try {
+    const cursor = new PacketCursor(payload);
+    const length = cursor.varuint();
+    if (length > 0 && length <= cursor.remaining) {
+      const nested = cursor.take(length);
+      for (const network of [false, true]) {
+        try {
+          const { value } = readNetworkNbt(nested, 0, network);
+          return { nbt: value, can_place_on: [], can_destroy: [] };
+        } catch {
+          // essaie la variante suivante
+        }
+      }
+    }
+  } catch {
+    // le champ reste opaque
+  }
+  return { raw: payload };
+}
+
+/**
+ * `inventory_content` (0x31) est décodé à la main : les schémas publiés
+ * décrivent encore l’objet 1.20 (`has_nbt` + `can_place_on`), alors que les
+ * serveurs 1.21.50+ envoient un `extra` VarInt suivi directement du NBT. La
+ * longueur du champ donne la frontière de chaque objet, donc un `extra`
+ * inconnu ne doit jamais empêcher de lire le reste de l’inventaire.
+ */
+function decodeInventoryContent(schema: VersionSchema, packet: Uint8Array): Packet {
+  const cursor = new PacketCursor(packet);
+  cursor.varuint(); // packet id (0x31)
+  const windowId = cursor.varuint();
+  const count = cursor.varuint();
+  if (count > 512) throw new Error(`inventory_content : ${count} objets (maximum 512)`);
+  const modern = schema.protocolVersion >= 2225;
+  const input: Record<string, unknown>[] = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const networkId = modern ? cursor.i16le() : cursor.zigzag32();
+    if (!modern && networkId === 0) {
+      input.push({ network_id: 0 });
+      continue;
+    }
+    const stackCount = cursor.u16le();
+    const metadata = cursor.varuint();
+    const hasStackId = cursor.u8() !== 0;
+    const stackId = hasStackId ? cursor.zigzag32() : undefined;
+    const blockRuntimeId = cursor.varuint();
+    const extraLength = cursor.varuint();
+    const extra = decodeItemExtra(cursor.take(extraLength));
+    input.push({
+      network_id: networkId,
+      count: stackCount,
+      metadata,
+      has_stack_id: hasStackId,
+      ...(stackId !== undefined ? { stack_id: stackId } : {}),
+      block_runtime_id: blockRuntimeId,
+      extra,
+    });
+  }
+
+  return { name: 'inventory_content', params: { window_id: windowId, input } };
+}
+
 export class BedrockCodec {
   private readonly proto: any;
   readonly schema: VersionSchema;
@@ -269,6 +417,16 @@ export class BedrockCodec {
         throw new Error(`paquet Bedrock trop gros : ${packet.length} octets (plafond 8 Mo)`);
       }
       if (packetId === 0x8f) return decodeNetworkSettings(packet);
+      if (packetId === 0x31) {
+        try {
+          const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
+          return { name: parsed.data.name, params: parsed.data.params };
+        } catch {
+          // Le schéma 1.26.60 lit encore l’objet 1.20 et casse sur l’`extra`
+          // moderne de CubeCraft. Le décodeur manuel connaît les deux formats.
+          return decodeInventoryContent(this.schema, packet);
+        }
+      }
       const parsed = this.proto.parsePacketBuffer('mcpe_packet', Buffer.from(packet));
       return { name: parsed.data.name, params: parsed.data.params };
     } catch (error) {

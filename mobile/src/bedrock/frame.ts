@@ -189,6 +189,22 @@ export class BedrockFraming {
     return Uint8Array.from([BATCH_HEADER, ...plaintext]);
   }
 
+  /**
+   * Le premier essai suit l'emplacement annoncé par le protocole ; le second
+   * couvre les serveurs anciens qui ajoutent quand même l'octet d'algorithme.
+   */
+  private snappy(primary: Uint8Array, fallback: Uint8Array): Uint8Array {
+    try {
+      return snappyDecompress(primary);
+    } catch (error) {
+      try {
+        return snappyDecompress(fallback);
+      } catch {
+        throw error;
+      }
+    }
+  }
+
   /** Charge utile RakNet → paquets. */
   decode(payload: Uint8Array): Uint8Array[] {
     if (payload.length === 0 || payload[0] !== BATCH_HEADER) {
@@ -216,12 +232,12 @@ export class BedrockFraming {
       const header = body[0];
       const data = body.subarray(1);
       if (header === COMPRESSED) return readVarInts(inflateAny(data));
-      if (header === SNAPPY) return readVarInts(snappyDecompress(data));
+      if (header === SNAPPY) return readVarInts(this.snappy(data, body));
       if (header === UNCOMPRESSED) return readVarInts(data);
 
       if (this.compressorInHeader) throw new Error(`compresseur inconnu : ${header}`);
       if (this.algorithm === 'none') return readVarInts(body);
-      if (this.algorithm === 'snappy') return readVarInts(snappyDecompress(body));
+      if (this.algorithm === 'snappy') return readVarInts(this.snappy(body, data));
       try {
         return readVarInts(inflateAny(body));
       } catch {
