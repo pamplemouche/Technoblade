@@ -71,6 +71,9 @@ async function openSession(received: Received) {
   const started = Date.now();
   while (!client.isJoined && Date.now() - started < 20_000) await sleep(100);
   expect(client.isJoined).toBe(true);
+  // Le serveur de référence ne joue pas `start_game` : le chat exige l'état
+  // `playing`, on le pose pour tester l'encodage réel des paquets.
+  client.status = 'playing';
   return { client, server };
 }
 
