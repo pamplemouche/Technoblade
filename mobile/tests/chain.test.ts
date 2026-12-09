@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../src/auth/mojang';
 import { Account, MicrosoftAuth } from '../src/auth/microsoft';
 import { decodeJwt, generateKeyPair, signJwt } from '../src/bedrock/crypto';
+import { parseUuid } from '../src/bedrock/uuid';
 import { buildLoginPacket } from '../src/bedrock/login';
 
 interface Call {
@@ -85,6 +86,42 @@ describe('chaîne Mojang', () => {
     expect(JSON.parse(calls[0].body).identityPublicKey).toBe(keys.publicKeyDer);
   });
 
+  it('remet la racine Mojang en tête et valide extraData', async () => {
+    const keys = generateKeyPair();
+    const authority = generateKeyPair();
+    const root = signJwt(
+      { certificateAuthority: true, identityPublicKey: keys.publicKeyDer },
+      authority.privateKey,
+      authority.publicKeyDer,
+      { issuer: 'Mojang', header: { alg: 'ES384', x5u: authority.publicKeyDer } },
+    );
+    const client = signJwt(
+      {
+        certificateAuthority: true,
+        identityPublicKey: keys.publicKeyDer,
+        extraData: {
+          identity: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+          displayName: 'Blade',
+          XUID: '2535405000000000',
+        },
+      },
+      authority.privateKey,
+      authority.publicKeyDer,
+      { issuer: 'Mojang', header: { alg: 'ES384', x5u: authority.publicKeyDer } },
+    );
+    const { base } = await serve(() => ({ status: 200, body: { chain: [client, root] } }));
+
+    const chain = await fetchMinecraftChain({
+      xstsToken: 't',
+      userHash: 'u',
+      keys,
+      url: `${base}/authentication`,
+    });
+
+    expect(chain[0]).toBe(root);
+    expect(chain[chain.length - 1]).toBe(client);
+  });
+
   it('refuse une chaîne qui ne porte pas notre clé', async () => {
     const keys = generateKeyPair();
     const other = generateKeyPair();
@@ -155,6 +192,26 @@ describe('login avec une chaîne signée', () => {
     const certificate = JSON.parse(JSON.parse(packet.tokens.identity).Certificate);
     expect(certificate.chain).toEqual(chain);
     expect(packet.tokens.client.split('.')).toHaveLength(3);
+    const clientData = decodeJwt(packet.tokens.client).payload;
+    expect(clientData.ClientRandomId).toBeGreaterThan(0);
+    expect(clientData.DeviceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(clientData.SelfSignedId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it('normalise l’UUID et utilise le protocole négocié', () => {
+    const keys = generateKeyPair();
+    const packet = buildLoginPacket({
+      profile: { name: 'Blade', uuid: 'aaaaaaaaaaaabbbbccccddddeeeeeeee', xuid: 2535405000000000 as any },
+      keys,
+      protocolVersion: 671,
+      version: '1.20.80',
+      serverAddress: '2b2tpe.org:19132',
+    });
+
+    expect(packet.protocol_version).toBe(671);
+    const identity = decodeJwt(JSON.parse(packet.tokens.identity).chain[0]).payload;
+    expect(parseUuid(identity.extraData.identity)).toHaveLength(16);
+    expect(identity.extraData.XUID).toBe('2535405000000000');
   });
 
   it('retombe sur un jeton auto-signé hors ligne', () => {

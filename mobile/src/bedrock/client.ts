@@ -360,7 +360,7 @@ export class BedrockClient {
       keys,
       chain: options.chain,
       multiplayerToken: options.identity?.token,
-      protocolVersion: this.codec.protocolVersion,
+      protocolVersion: this.protocolVersion || this.codec.protocolVersion,
       version: this.version,
       serverAddress: `${host}:${port}`,
       deviceOS: options.deviceOS,
