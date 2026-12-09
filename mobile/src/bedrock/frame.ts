@@ -1,7 +1,8 @@
 /**
  * Trame Bedrock : ce qui se trouve à l'intérieur d'un datagramme RakNet.
  *
- * Un message = `0xfe` puis un « lot » de paquets. Avant `network_settings`, le
+ * Un message RakNet = `0xfe` puis un « lot » de paquets ; NetherNet envoie le
+ * même lot sans ce préfixe (`batchHeader: false`). Avant `network_settings`, le
  * lot est toujours brut : chaque sous-paquet est préfixé par sa longueur
  * (VarInt). Ensuite, un octet d'algorithme précède le lot (1.20.60+) :
  * `0x00` deflate/zlib, `0x01` snappy, `0xff` non compressé.
