@@ -47,6 +47,7 @@ export class AgentRunner {
   private readonly timers: ReturnType<typeof setInterval>[] = [];
   private unsubscribe: (() => void) | null = null;
   private running = false;
+  private manual = false;
 
   constructor(options: AgentRunnerOptions) {
     this.port = options.port;
@@ -70,17 +71,27 @@ export class AgentRunner {
     return this.policy.action;
   }
 
+  get isManual(): boolean {
+    return this.manual;
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.manual = false;
     this.unsubscribe = this.subscribe?.((event) => this.handleEvent(event)) ?? null;
     this.emit([this.entry("chat", voiceLine("greeting", this.random))]);
     this.log("info", `session démarrée sur ${this.port.label}`);
     this.every(this.tickMs, () => this.policy.decide());
-    this.every(this.mineEveryMs, () => this.policy.mine());
-    this.every(this.roamEveryMs, () => this.policy.roam());
-    this.every(this.speakEveryMs, () => this.policy.chatter());
-    if (this.feedEveryMs > 0) this.every(this.feedEveryMs, () => this.policy.feed());
+    this.every(this.mineEveryMs, () => (this.manual ? [] : this.policy.mine()));
+    this.every(this.roamEveryMs, () => (this.manual ? [] : this.policy.roam()));
+    this.every(this.speakEveryMs, () => (this.manual ? [] : this.policy.chatter()));
+    if (this.feedEveryMs > 0) this.every(this.feedEveryMs, () => (this.manual ? [] : this.policy.feed()));
+  }
+
+  /** Un ordre manuel coupe les minuteurs autonomes ; `true` les réactive. */
+  setAutonomy(enabled: boolean): void {
+    this.manual = !enabled;
   }
 
   stop(): void {
@@ -103,11 +114,13 @@ export class AgentRunner {
   }
 
   order(action: "walk" | "dig" | "wait", seconds = 3): void {
+    this.manual = true;
     this.emit(this.policy.order(action, seconds));
   }
 
   /** Ordre en français (« coupe du bois », « mine du fer »…). */
   hear(text: string): void {
+    this.manual = true;
     this.emit(this.policy.hear(text));
   }
 

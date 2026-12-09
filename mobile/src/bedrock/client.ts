@@ -190,6 +190,8 @@ export class BedrockClient {
 
   onStatus: (status: BedrockStatus, detail?: string) => void = () => undefined;
   onChat: (message: string) => void = () => undefined;
+  /** Erreur locale non fatale (ex. envoi de chat refusé), à afficher au journal. */
+  onLog: (message: string) => void = () => undefined;
   onError: (error: Error) => void = () => undefined;
   onDisconnect: (message: string) => void = () => undefined;
   onSpawn: (spawn: SpawnState) => void = () => undefined;
@@ -333,28 +335,17 @@ export class BedrockClient {
       }
     }
 
-    if (transport === 'nethernet') {
-      const nether = new NetherNetClient();
-      this.nether = nether;
-      nether.onGamePacket = (payload) => this.handlePayload(payload);
-      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
-      await nether.connect({
-        host,
-        port,
-        identity: options.identity,
-        secure,
-        onServerKey: options.onServerKey,
-        ...options.netherNet,
-      });
-    }
-
     this.transport = transport;
     this.serverLabel = options.serverLabel ?? `${host}:${port}`;
     this.username = options.profile.name;
     this.codec = new BedrockCodec(schemaForProtocol(protocolVersion));
     this.protocolVersion = protocolVersion;
     this.version = version || this.codec.version;
-    this.framing = new BedrockFraming({ compressorInHeader: protocolVersion >= 649 });
+    // NetherNet transporte le lot Bedrock sans l'enveloppe `0xFE` de RakNet.
+    this.framing = new BedrockFraming({
+      compressorInHeader: protocolVersion >= 649,
+      batchHeader: transport !== 'nethernet',
+    });
 
     const keys = options.keys ?? generateKeyPair();
     this.loginOptions = {
@@ -369,6 +360,36 @@ export class BedrockClient {
       language: options.language,
     };
 
+    if (transport === 'nethernet') {
+      const nether = new NetherNetClient();
+      this.nether = nether;
+      nether.onGamePacket = (payload) => this.handlePayload(payload);
+      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
+      // Le relais Realms ferme un canal qui ne parle pas tout de suite :
+      // `0xC1` part dans le même tour que l'ouverture du canal.
+      let handshakeStarted = false;
+      const startOnce = () => {
+        if (handshakeStarted) return;
+        handshakeStarted = true;
+        this.startHandshake();
+      };
+      nether.onOpen = startOnce;
+      await nether.connect({
+        host,
+        port,
+        identity: options.identity,
+        secure,
+        onServerKey: options.onServerKey,
+        ...options.netherNet,
+      });
+      startOnce();
+      return;
+    }
+
+    this.startHandshake();
+  }
+
+  private startHandshake(): void {
     // `request_network_settings` n'existe qu'à partir de 1.19.20 (554).
     // 2b2tPE annonce 419 : lui envoyer ce paquet le laisserait sans réponse.
     if (this.protocolVersion >= 554) {
@@ -381,16 +402,51 @@ export class BedrockClient {
 
   /** Message de discussion (paquet `text`). */
   sendChat(message: string): void {
-    const name = this.loginOptions?.profile.name ?? '';
-    this.send('text', {
-      type: 'chat',
-      needs_translation: false,
-      source_name: name,
-      message,
-      xuid: '',
-      platform_chat_id: '',
-      filtered_message: '',
-    });
+    try {
+      this.sendTextPacket(message, 'chat');
+    } catch (error) {
+      this.reportChatError(error);
+    }
+  }
+
+  /**
+   * Construit le paquet `text` (0x09) selon la version du schéma : 1.26 exige
+   * `category` et `has_filtered_message`, 1.21 attend `filtered_message` nu.
+   */
+  sendTextPacket(message: string, type: 'chat' | 'whisper' | 'announcement' = 'chat'): void {
+    try {
+      const text = String(message ?? '').trim();
+      if (!text) return;
+      if (this.status !== 'playing') {
+        this.onLog(`chat · envoi ignoré : session « ${this.status} », attendez l’apparition en jeu`);
+        return;
+      }
+
+      const profile = this.loginOptions?.profile;
+      const params: Record<string, any> = {
+        needs_translation: false,
+        type,
+        source_name: this.username || profile?.name || 'Technoblade',
+        message: text,
+        xuid: String(profile?.xuid ?? ''),
+        platform_chat_id: '',
+        filtered_message: '',
+      };
+      // 1.26.60+ exige `category` dans le mapper du schéma. Le protocole
+      // reste le filet de sécurité si le schéma n'expose pas le champ.
+      if (this.codec?.textHasCategory || this.protocolVersion >= 2225) params.category = 'authored';
+      if (this.codec?.textHasFilteredMessageFlag) params.has_filtered_message = false;
+
+      this.send('text', params);
+    } catch (error) {
+      this.reportChatError(error);
+    }
+  }
+
+  private reportChatError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`chat : ${message}`);
+    this.onLog(`chat · ${message}`);
   }
 
   /** Envoie une entrée joueur : déplacement et orientation. */

@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseOrder } from '../src/agent/orders';
 import { BotPolicy } from '../src/agent/policy';
+import { AgentRunner } from '../src/agent/runner';
 import { AgentPort, Vec3 } from '../src/agent/types';
 
 describe('comprendre un ordre', () => {
@@ -225,5 +226,17 @@ describe('exécuter un ordre', () => {
     policy.decide();
 
     expect(seen.moves[0]).toEqual({ x: 3, y: 64, z: 3 });
+  });
+
+  it('donne la main à un ordre manuel, puis la rend à « Laisser jouer »', () => {
+    const { port } = worldPort();
+    const runner = new AgentRunner({ port, random: () => 0.5 });
+
+    expect(runner.isManual).toBe(false);
+    runner.hear('coupe du bois');
+    expect(runner.isManual).toBe(true);
+
+    runner.setAutonomy(true);
+    expect(runner.isManual).toBe(false);
   });
 });

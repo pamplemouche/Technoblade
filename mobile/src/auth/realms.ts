@@ -40,6 +40,51 @@ export class RealmsError extends Error {
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+const REALMS_WAKE_STATUS = 'Réveil du Realm en cours...';
+const REALMS_JOIN_ATTEMPTS = 15;
+const REALMS_JOIN_TIMEOUT_MS = 60_000;
+const REALMS_JOIN_DELAY_MS = 3_500;
+const REALMS_RETRY_MAX_DELAY_MS = 10_000;
+
+export interface RealmsJoinOptions {
+  /** Affiche l'attente dans l'écran Realms au lieu d'échouer au premier 503. */
+  onStatus?: (message: string) => void;
+  maxAttempts?: number;
+  timeoutMs?: number;
+  retryDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function retryAfterMs(response: Response, fallback: number, now: () => number): number {
+  const raw = response.headers?.get?.('retry-after');
+  if (!raw) return fallback;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1_000, REALMS_RETRY_MAX_DELAY_MS);
+  }
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) {
+    return Math.min(Math.max(date - now(), 0), REALMS_RETRY_MAX_DELAY_MS);
+  }
+  return fallback;
+}
+
+function hasJoinPayload(body: {
+  address?: string;
+  host?: string;
+  networkProtocol?: string;
+}): boolean {
+  const address = typeof body.address === 'string' ? body.address.trim() : '';
+  const host = typeof body.host === 'string' ? body.host.trim() : '';
+  const protocol = String(body.networkProtocol ?? 'DEFAULT').toUpperCase();
+  return protocol === 'DEFAULT' ? Boolean(address || host) : Boolean(address);
+}
+
 export class RealmsClient {
   private readonly baseUrl: string;
   private readonly clientVersion: string;
@@ -59,6 +104,7 @@ export class RealmsClient {
       authorization: `XBL3.0 x=${account.userHash};${account.xstsToken}`,
       'client-version': this.clientVersion,
       'user-agent': 'MCPE/UWP',
+      'accept-language': 'fr-FR,fr;q=0.9,en;q=0.8',
       accept: 'application/json',
     };
   }
@@ -106,8 +152,8 @@ export class RealmsClient {
    * Adresse `hôte:port` du Realm Bedrock. L'API refuse quand le Realm est fermé :
    * on affiche l'erreur plutôt que d'inventer une adresse.
    */
-  async joinAddress(account: Account, realm: Realm): Promise<string> {
-    const join = await this.join(account, realm);
+  async joinAddress(account: Account, realm: Realm, options: RealmsJoinOptions = {}): Promise<string> {
+    const join = await this.join(account, realm, options);
     if (join.protocol !== 'DEFAULT') {
       throw new RealmsError(
         'address',
@@ -118,62 +164,101 @@ export class RealmsClient {
     throw new RealmsError('address', 'Réponse de jointure sans adresse.');
   }
 
-  /** Décrit la connexion d'un Realm : RakNet (DEFAULT) ou NetherNet. */
-  async join(account: Account, realm: Realm): Promise<RealmsJoin> {
-    if (realm.address && realm.address.length > 0) return { protocol: 'DEFAULT', address: realm.address };
+  /**
+   * Décrit la connexion d'un Realm : RakNet (DEFAULT) ou NetherNet.
+   *
+   * Un Realm endormi répond `503` (ou `200` avec un corps vide) pendant que
+   * l'instance se réveille. On interroge `/join` jusqu'à 60 s au lieu de
+   * remonter immédiatement « Failed to get realm link ».
+   */
+  async join(account: Account, realm: Realm, options: RealmsJoinOptions = {}): Promise<RealmsJoin> {
     if (!RealmsClient.isJoinable(realm)) {
       throw new RealmsError('address', `Realm « ${realm.name} » fermé (état ${realm.state}).`);
     }
 
-    const response = await this.fetchImpl(`${this.baseUrl}/worlds/${encodeURIComponent(realm.id)}/join`, {
-      method: 'GET',
-      headers: this.headers(account),
-    });
-    const text = await response.text();
-    if (response.status === 401) {
-      throw new RealmsError('unauthorized', 'Jeton Realms refusé (401) : reconnectez le compte Microsoft.');
-    }
-    if (!response.ok) {
-      throw new RealmsError('address', `Adresse du Realm indisponible (${response.status}) : ${text.slice(0, 160)}`);
-    }
-    let body: {
-      address?: string;
-      host?: string;
-      port?: number;
-      networkProtocol?: string;
-      sessionRegionData?: { regionName?: string };
-    };
-    try {
-      body = JSON.parse(text);
-    } catch {
-      throw new RealmsError('malformed', 'réponse de jointure illisible');
-    }
-    const protocol = String(body.networkProtocol ?? 'DEFAULT').toUpperCase();
-    if (protocol === 'NETHERNET_JSONRPC') {
-      if (!body.address) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
-      return {
-        protocol,
-        networkId: body.address,
-        // La plupart des régions n'ont pas d'hôte `signal-<région>` : le
-        // signaling global évite un WebSocket qui ne résout jamais.
-        signalHost: undefined,
-        signalProtocol: 'jsonrpc',
+    const attempts = Math.max(1, options.maxAttempts ?? REALMS_JOIN_ATTEMPTS);
+    const timeoutMs = Math.max(0, options.timeoutMs ?? REALMS_JOIN_TIMEOUT_MS);
+    const retryDelay = Math.max(0, options.retryDelayMs ?? REALMS_JOIN_DELAY_MS);
+    const sleep = options.sleep ?? defaultSleep;
+    const now = options.now ?? Date.now;
+    const startedAt = now();
+    let lastDetail = '';
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      if (attempt > 1 && now() - startedAt >= timeoutMs) break;
+
+      const response = await this.fetchImpl(`${this.baseUrl}/worlds/${encodeURIComponent(realm.id)}/join`, {
+        method: 'GET',
+        headers: this.headers(account),
+      });
+      const text = await response.text();
+      if (response.status === 401) {
+        throw new RealmsError('unauthorized', 'Jeton Realms refusé (401) : reconnectez le compte Microsoft.');
+      }
+
+      if (response.status === 503) {
+        lastDetail = text.slice(0, 160);
+        if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
+        options.onStatus?.(REALMS_WAKE_STATUS);
+        await sleep(retryAfterMs(response, retryDelay, now));
+        continue;
+      }
+
+      if (!response.ok) {
+        throw new RealmsError('address', `Adresse du Realm indisponible (${response.status}) : ${text.slice(0, 160)}`);
+      }
+
+      let body: {
+        address?: string;
+        host?: string;
+        port?: number;
+        networkProtocol?: string;
+        sessionRegionData?: { regionName?: string };
       };
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new RealmsError('malformed', 'réponse de jointure illisible');
+      }
+
+      if (!hasJoinPayload(body)) {
+        lastDetail = 'réponse de jointure vide';
+        if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
+        options.onStatus?.(REALMS_WAKE_STATUS);
+        await sleep(retryDelay);
+        continue;
+      }
+
+      const protocol = String(body.networkProtocol ?? 'DEFAULT').toUpperCase();
+      if (protocol === 'NETHERNET_JSONRPC') {
+        return {
+          protocol,
+          networkId: body.address,
+          // La plupart des régions n'ont pas d'hôte `signal-<région>` : le
+          // signaling global évite un WebSocket qui ne résout jamais.
+          signalHost: undefined,
+          signalProtocol: 'jsonrpc',
+        };
+      }
+      if (protocol === 'NETHERNET') {
+        return {
+          protocol,
+          networkId: body.address,
+          signalHost: undefined,
+          signalProtocol: 'legacy',
+        };
+      }
+      if (protocol !== 'DEFAULT') {
+        throw new RealmsError('address', `Le Realm « ${realm.name} » utilise ${protocol} ; transport inconnu.`);
+      }
+      if (body.address) return { protocol: 'DEFAULT', address: body.address };
+      return { protocol: 'DEFAULT', address: body.port ? `${body.host}:${body.port}` : body.host! };
     }
-    if (protocol === 'NETHERNET') {
-      if (!body.address) throw new RealmsError('address', 'Realm NetherNet legacy sans identifiant de pair.');
-      return {
-        protocol,
-        networkId: body.address,
-        signalHost: undefined,
-        signalProtocol: 'legacy',
-      };
-    }
-    if (protocol !== 'DEFAULT') {
-      throw new RealmsError('address', `Le Realm « ${realm.name} » utilise ${protocol} ; transport inconnu.`);
-    }
-    if (body.address) return { protocol: 'DEFAULT', address: body.address };
-    if (body.host) return { protocol: 'DEFAULT', address: body.port ? `${body.host}:${body.port}` : body.host };
-    throw new RealmsError('address', 'Réponse de jointure sans adresse.');
+
+    throw new RealmsError(
+      'address',
+      `Le Realm « ${realm.name} » ne s’est pas réveillé après ${Math.round(timeoutMs / 1_000)} s.` +
+        `${lastDetail ? ` Dernière réponse : ${lastDetail}` : ''}`,
+    );
   }
 }

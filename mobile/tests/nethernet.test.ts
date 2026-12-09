@@ -8,7 +8,7 @@ import {
   fingerprintsPayload,
   verifyServerIdentity,
 } from '../src/bedrock/nethernetIdentity';
-import { NetherNetAssembler, fragmentMessage } from '../src/bedrock/nethernetFraming';
+import { NetherNetAssembler, fragmentMessage, netherNetCloseReason } from '../src/bedrock/nethernetFraming';
 import { probeNetherNet } from '../src/bedrock/nethernetProbe';
 import { encodeServicesSignal, parseServicesReceive } from '../src/bedrock/nethernetServices';
 import { createServer } from 'node:http';
@@ -144,6 +144,20 @@ describe('fragmentation NetherNet', () => {
     assembler.push(fragments[0]);
     expect(() => assembler.push(fragments[2])).toThrow(/désordre/);
     expect(assembler.push(fragments[0])).toBeNull();
+  });
+
+  it('explique une fermeture avec l’état ICE, SCTP et du canal', () => {
+    const reason = netherNetCloseReason('NetherNet : data channel fermé', {
+      ice: 'failed',
+      connection: 'failed',
+      sctp: 'closed',
+      channel: 'closed',
+      detail: 'peer closed',
+    });
+    expect(reason).toContain('ice=failed');
+    expect(reason).toContain('sctp=closed');
+    expect(reason).toContain('canal=closed');
+    expect(reason).toContain('peer closed');
   });
 });
 

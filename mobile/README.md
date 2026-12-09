@@ -34,7 +34,10 @@ la seed dans le navigateur.
    services Minecraft + TURN). `NETHERNET` (legacy) utilise
    `/ws/v1.0/signaling/{id}`, des messages JSON plats et une offre sans trickle ;
    son jeton doit porter `mc-signaling-usewebsockets`. L'API Realms attend
-   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
+   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`. Si le Realm dort, `/join`
+   répond `503` (ou un corps vide) pendant que l'instance démarre : l'app
+   réessaie jusqu'à 60 s en respectant `Retry-After` et affiche
+   **Réveil du Realm en cours...** au lieu d'échouer immédiatement.
 
 Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
 WebRTC natif : utilisez l'app iOS ou Android.
@@ -95,6 +98,13 @@ Un plafond de 8 Mo s'applique aux sous-paquets VarInt, aux sorties de
 décompression et aux réassemblages RakNet ; les définitions statiques
 (`BiomeDefinitionList`, `CreativeContent`, `CraftingData`, `TrimData`,
 `AvailableActorIdentifiers`) sont ignorées avant tout décodage JS.
+
+NetherNet utilise le même lot de sous-paquets, mais **sans l'en-tête `0xFE`**
+de RakNet : le DTLS du canal WebRTC protège déjà la session. `0xC1` part dès
+l'ouverture du `ReliableDataChannel`, avant même que `connect()` ne rende ; la
+compression annoncée par `0x8F` ne s'applique qu'après sa réception. Une
+fermeture du canal journalise l'état `ice`, `pc`, `sctp` et le motif fourni par
+le pair.
 
 `ConnectionRequestAccepted` peut annoncer moins de 20 adresses internes
 (CubeCraft en envoie 10) : le nombre est déduit du reste du paquet. Les trames
@@ -167,7 +177,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-263 tests actifs et 4 ignorés.
+279 tests actifs et 4 ignorés (283 avec le serveur de référence `bedrock-protocol`).
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -198,7 +208,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             263 tests actifs
+tests/             279 tests actifs
 ```
 
 ## Limites

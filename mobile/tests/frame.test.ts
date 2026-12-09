@@ -1,6 +1,7 @@
 import { deflate, deflateRaw } from 'pako';
 import { describe, expect, it } from 'vitest';
 import { BATCH_HEADER, BedrockFraming, MAX_BATCH_BYTES, readVarInts } from '../src/bedrock/frame';
+import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
 import { snappyCompress } from '../src/bedrock/snappy';
 
 function batch(...packets: Uint8Array[]): Uint8Array {
@@ -63,6 +64,29 @@ describe('trame Bedrock 0xFE', () => {
     expect(framing.decode(wire)).toEqual([packet]);
   });
 
+  it('emballe un text 1.26 dans le lot avec l’algorithme actif', () => {
+    const codec = new BedrockCodec(schemaForProtocol(2225));
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'snappy');
+    const packet = codec.encode('text', {
+      needs_translation: false,
+      category: 'authored',
+      type: 'chat',
+      source_name: 'Gamertag',
+      message: 'gg',
+      xuid: '1234',
+      platform_chat_id: '',
+      filtered_message: '',
+      has_filtered_message: false,
+    });
+
+    const wire = framing.encode(packet);
+
+    expect(wire[0]).toBe(BATCH_HEADER);
+    expect(wire[1]).toBe(0x01);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
   it('accepte l’octet snappy même si le protocole ne l’annonçait pas', () => {
     const framing = new BedrockFraming({ compressorInHeader: false });
     framing.setCompression(0, 'snappy');
@@ -88,6 +112,26 @@ describe('trame Bedrock 0xFE', () => {
     const payload = Uint8Array.from([BATCH_HEADER, 0x00, ...deflateRaw(batch(packet))]);
 
     expect(framing.decode(payload)).toEqual([packet]);
+  });
+
+  it('transporte un lot NetherNet sans en-tête 0xFE et sans compression avant 0x8F', () => {
+    const framing = new BedrockFraming({ batchHeader: false });
+    const packet = Uint8Array.from([0xc1, 0x01, 0x02]);
+    const wire = framing.encode(packet);
+
+    expect(wire[0]).toBe(packet.length);
+    expect(Array.from(wire)).not.toContain(BATCH_HEADER);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('applique la compression NetworkSettings au lot NetherNet après 0x8F', () => {
+    const framing = new BedrockFraming({ batchHeader: false });
+    const packet = Uint8Array.from([0x09, 0x01, 0x02, 0x03]);
+    framing.setCompression(0, 'snappy');
+    const wire = framing.encode(packet);
+
+    expect(wire[0]).toBe(0x01);
+    expect(framing.decode(wire)).toEqual([packet]);
   });
 
   it('refuse un sous-paquet VarInt de plus de 8 Mo', () => {

@@ -1,7 +1,8 @@
 /**
  * Trame Bedrock : ce qui se trouve à l'intérieur d'un datagramme RakNet.
  *
- * Un message = `0xfe` puis un « lot » de paquets. Avant `network_settings`, le
+ * Un message RakNet = `0xfe` puis un « lot » de paquets ; NetherNet envoie le
+ * même lot sans ce préfixe (`batchHeader: false`). Avant `network_settings`, le
  * lot est toujours brut : chaque sous-paquet est préfixé par sa longueur
  * (VarInt). Ensuite, un octet d'algorithme précède le lot (1.20.60+) :
  * `0x00` deflate/zlib, `0x01` snappy, `0xff` non compressé.
@@ -117,6 +118,11 @@ function normalizeAlgorithm(algorithm: string | number): CompressionAlgorithm {
 export interface FramingOptions {
   /** Vrai à partir de 1.19.30 : chaque lot porte l'octet indiquant le compresseur. */
   compressorInHeader?: boolean;
+  /**
+   * RakNet enveloppe le lot dans `0xFE`. NetherNet transporte le même lot sans
+   * cet en-tête (le DTLS du canal fait office de protection).
+   */
+  batchHeader?: boolean;
 }
 
 export class BedrockFraming {
@@ -128,9 +134,11 @@ export class BedrockFraming {
   private sendCounter = 0n;
   private receiveCounter = 0n;
   readonly compressorInHeader: boolean;
+  readonly batchHeader: boolean;
 
   constructor(options: FramingOptions = {}) {
     this.compressorInHeader = options.compressorInHeader ?? true;
+    this.batchHeader = options.batchHeader ?? true;
   }
 
   get isEncrypted(): boolean {
@@ -174,7 +182,7 @@ export class BedrockFraming {
       const checksum = packetChecksum(plaintext, this.sendCounter, this.secretKey!);
       this.sendCounter += 1n;
       const payload = this.cipher.encrypt(Uint8Array.from([...plaintext, ...checksum]));
-      return Uint8Array.from([BATCH_HEADER, ...payload]);
+      return this.envelope(payload);
     }
 
     if (this.compressionReady && this.compressorInHeader) {
@@ -186,7 +194,12 @@ export class BedrockFraming {
     } else {
       plaintext = batch;
     }
-    return Uint8Array.from([BATCH_HEADER, ...plaintext]);
+    return this.envelope(plaintext);
+  }
+
+  private envelope(body: Uint8Array): Uint8Array {
+    if (!this.batchHeader) return Uint8Array.from(body);
+    return Uint8Array.from([BATCH_HEADER, ...body]);
   }
 
   /**
@@ -207,10 +220,11 @@ export class BedrockFraming {
 
   /** Charge utile RakNet → paquets. */
   decode(payload: Uint8Array): Uint8Array[] {
-    if (payload.length === 0 || payload[0] !== BATCH_HEADER) {
+    if (payload.length === 0) throw new Error('trame Bedrock vide');
+    if (this.batchHeader && payload[0] !== BATCH_HEADER) {
       throw new Error(`trame Bedrock invalide (0x${payload[0]?.toString(16)})`);
     }
-    let body = payload.subarray(1);
+    let body = this.batchHeader ? payload.subarray(1) : payload;
 
     if (this.cipher) {
       const plaintext = this.cipher.decrypt(body);

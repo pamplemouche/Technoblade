@@ -83,6 +83,9 @@ describe.skipIf(!available)('login Bedrock (serveur de référence)', () => {
         expect(statuses).toContain('encrypted');
         expect(joined).toBe(true);
 
+        // Le serveur de référence ne joue pas `start_game` : le chat exige
+        // désormais l'état `playing`, on le pose pour tester l'encodage réel.
+        client.status = 'playing';
         client.sendChat('salut depuis le téléphone');
         const sent = Date.now();
         while (received.length === 0 && Date.now() - sent < 5_000) {

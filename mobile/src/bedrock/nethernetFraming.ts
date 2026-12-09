@@ -20,6 +20,26 @@ export function fragmentMessage(payload: Uint8Array, maxSize = NETHERNET_MAX_MES
   return fragments;
 }
 
+export interface NetherNetChannelState {
+  ice?: string;
+  connection?: string;
+  sctp?: string;
+  channel?: string;
+  detail?: string;
+}
+
+/** Motif de fermeture avec l'état WebRTC exact, pour le journal de session. */
+export function netherNetCloseReason(reason: string, state: NetherNetChannelState = {}): string {
+  const fields = [
+    `ice=${state.ice || 'inconnu'}`,
+    `pc=${state.connection || 'inconnu'}`,
+    `sctp=${state.sctp || 'inconnu'}`,
+    `canal=${state.channel || 'inconnu'}`,
+  ];
+  if (state.detail) fields.push(`détail=${state.detail}`);
+  return `${reason} (${fields.join(', ')})`;
+}
+
 export class NetherNetAssembler {
   private expected = 0;
   private buffer: Uint8Array | null = null;

@@ -56,6 +56,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
 
   const [realmList, setRealmList] = useState<Realm[] | null>(null);
   const [realmError, setRealmError] = useState<string | null>(null);
+  const [realmStatus, setRealmStatus] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loadingRealms, setLoadingRealms] = useState(false);
@@ -179,11 +180,13 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
 
   const joinRealm = async (realm: Realm) => {
     setRealmError(null);
+    setRealmStatus(null);
     setSessionError(null);
     setJoining(realm.id);
     try {
       const fresh = await accountStore.fresh();
-      const join = await realms.join(fresh, realm);
+      const join = await realms.join(fresh, realm, { onStatus: setRealmStatus });
+      setRealmStatus(null);
       if (join.protocol !== 'DEFAULT') {
         if (!join.networkId) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
         const identity = await identityFor(fresh, true, join.signalProtocol === 'legacy');
@@ -210,6 +213,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       );
     } finally {
       setJoining(null);
+      setRealmStatus(null);
     }
   };
 
@@ -296,6 +300,10 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       publish();
       // Un ordre écrit dans le chat est exécuté tel quel par l'agent.
       sessionAgent.current?.hear(message);
+    };
+    client.onLog = (message: string) => {
+      state.journal = [message, ...state.journal].slice(0, 12);
+      publish();
     };
     client.onError = (failure: Error) => {
       sessionAgent.current?.stop();
@@ -409,20 +417,47 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     );
   };
 
+  const reportChatError = (message: string) => {
+    const line = `chat · ${message}`;
+    setSessionError(message);
+    setSession((current) =>
+      current ? { ...current, journal: [line, ...current.journal].slice(0, 12) } : current
+    );
+  };
+
   const sendChat = () => {
-    const message = chatDraft.trim();
-    if (!message || !sessionClient.current) return;
-    sessionClient.current.sendChat(message);
-    setChatDraft('');
+    try {
+      const message = chatDraft.trim();
+      if (!message) return;
+      const client = sessionClient.current;
+      if (!client) {
+        reportChatError('aucune session ouverte');
+        return;
+      }
+      if (client.status !== 'playing') {
+        reportChatError(`session « ${client.status} » : attendez l’apparition en jeu`);
+        return;
+      }
+      client.sendChat(message);
+      setChatDraft('');
+    } catch (failure) {
+      reportChatError(failure instanceof Error ? failure.message : 'envoi du message impossible');
+    }
   };
 
   const sendOrder = (text: string) => {
     const order = text.trim();
     const agent = sessionAgent.current;
     if (!order || !agent) return;
+    // Un ordre explicite prend immédiatement la main sur « Laisser jouer »,
+    // même si l'agent avait été mis en pause.
+    if (!agent.isRunning) agent.start();
+    agent.setAutonomy(false);
     agent.hear(order);
     setSession((current) =>
-      current ? { ...current, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) } : current
+      current
+        ? { ...current, autonomy: false, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) }
+        : current
     );
     setOrderDraft('');
   };
@@ -436,6 +471,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       setSession((current) => (current ? { ...current, autonomy: false } : current));
       return;
     }
+    agent.setAutonomy(true);
     agent.start();
     setSession((current) => (current ? { ...current, autonomy: true } : current));
   };
@@ -525,6 +561,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
             </Pressable>
           </View>
         ))}
+        {realmStatus ? <Body muted>{realmStatus}</Body> : null}
         <ErrorText>{realmError}</ErrorText>
       </Card>
 

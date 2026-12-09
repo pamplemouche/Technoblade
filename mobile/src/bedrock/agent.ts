@@ -180,6 +180,11 @@ export class BedrockAgent {
     return this.runner.action;
   }
 
+  /** `false` : un ordre manuel prend la main, les minuteurs autonomes se taisent. */
+  setAutonomy(enabled: boolean): void {
+    this.runner.setAutonomy(enabled);
+  }
+
   start(): void {
     this.runner.start();
   }

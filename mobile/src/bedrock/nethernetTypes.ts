@@ -36,6 +36,8 @@ export interface NetherNetOptions {
 export interface NetherNetTransport {
   onGamePacket: (payload: Uint8Array) => void;
   onClose: (reason: string) => void;
+  /** Appelé dès que le canal fiable est ouvert, avant que `connect` ne rende. */
+  onOpen?: () => void;
   connect(options: NetherNetOptions): Promise<NetherNetInfo>;
   send(payload: Uint8Array): void;
   close(reason?: string): void;
