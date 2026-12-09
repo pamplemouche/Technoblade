@@ -10,8 +10,9 @@
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BedrockClient, SpawnState, isHeavyPacket } from '../src/bedrock/client';
+import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
 import { randomUuid } from '../src/bedrock/uuid';
 import { NodeUdpSocket } from './helpers/nodeUdp';
 
@@ -86,6 +87,29 @@ describe('client Bedrock authentifié', () => {
     expect(spawns[0].runtimeEntityId).toBe(42n);
     expect(spawns[0].position).toEqual({ x: 10, y: 64, z: -3 });
     expect(client.spawn?.worldName).toBe('monde');
+  });
+
+  it('ignore un paquet non critique une fois en jeu', () => {
+    const client = new SpyClient();
+    const errors: string[] = [];
+    client.onError = (error) => errors.push(error.message);
+    (client as any).codec = new BedrockCodec(schemaForProtocol(2225));
+    client.feed('start_game', {
+      runtime_entity_id: 1n,
+      player_position: { x: 0, y: 64, z: 0 },
+      player_gamemode: 'survival',
+      world_name: '',
+    });
+
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      (client as any).handlePacket(Uint8Array.from([0x31, 0x00, 0x01]));
+    } finally {
+      warning.mockRestore();
+    }
+
+    expect(errors).toEqual([]);
+    expect(client.status).toBe('playing');
   });
 
   it('signale son entité et demande le terrain quand le joueur apparaît', () => {

@@ -245,6 +245,8 @@ export class BedrockClient {
           // RakNet écrit l'adresse dans ses en-têtes : il lui faut l'IPv4 du pong,
           // pas le nom d'hôte saisi par le joueur.
           if (!address || !isIpv4Literal(address)) address = info.remoteAddress;
+          // 2b2tPE annonce 419 (« 1.20 ») : c'est cette valeur qui part dans
+          // le login quand l'appelant n'impose pas explicitement une version.
           protocolVersion = protocolVersion || info.protocolVersion;
           version = version || info.version;
         }
@@ -367,8 +369,14 @@ export class BedrockClient {
       language: options.language,
     };
 
-    this.setStatus('network_settings');
-    this.requestNetworkSettings();
+    // `request_network_settings` n'existe qu'à partir de 1.19.20 (554).
+    // 2b2tPE annonce 419 : lui envoyer ce paquet le laisserait sans réponse.
+    if (this.protocolVersion >= 554) {
+      this.setStatus('network_settings');
+      this.requestNetworkSettings();
+    } else {
+      this.sendLogin();
+    }
   }
 
   /** Message de discussion (paquet `text`). */
@@ -1173,11 +1181,14 @@ export class BedrockClient {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const preview = Array.from(payload.subarray(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join(' ');
-      this.fail(
-        new Error(
-          `trame 0xfe illisible (byteOffset=${payload.byteOffset}, byteLength=${payload.byteLength}, début=${preview || '∅'}) : ${message}`,
-        ),
-      );
+      const detail = `trame 0xfe illisible (byteOffset=${payload.byteOffset}, byteLength=${payload.byteLength}, début=${preview || '∅'}) : ${message}`;
+      // Une trame perdue en jeu ne vaut pas une déconnexion : le prochain lot
+      // remettra l’état à jour.
+      if (this.status === 'playing' || this.spawn !== null) {
+        console.warn(detail);
+        return;
+      }
+      this.fail(new Error(detail));
       return;
     }
     for (const packet of packets) this.handlePacket(packet);
@@ -1189,7 +1200,14 @@ export class BedrockClient {
     try {
       decoded = this.codec!.decode(packet);
     } catch (error) {
-      this.fail(new Error(`paquet illisible : ${(error as Error).message}`));
+      const message = error instanceof Error ? error.message : String(error);
+      // Une fois en jeu, un paquet cosmétique ou d’inventaire non décodé ne
+      // doit pas couper la session : le bot continue à jouer avec le reste.
+      if (this.status === 'playing' || this.spawn !== null) {
+        console.warn(`paquet Bedrock ignoré en jeu : ${message}`);
+        return;
+      }
+      this.fail(new Error(`paquet illisible : ${message}`));
       return;
     }
     this.dispatchPacket(decoded);

@@ -1,6 +1,7 @@
 import { deflate, deflateRaw } from 'pako';
 import { describe, expect, it } from 'vitest';
 import { BATCH_HEADER, BedrockFraming, MAX_BATCH_BYTES, readVarInts } from '../src/bedrock/frame';
+import { snappyCompress } from '../src/bedrock/snappy';
 
 function batch(...packets: Uint8Array[]): Uint8Array {
   const body: number[] = [];
@@ -60,6 +61,15 @@ describe('trame Bedrock 0xFE', () => {
 
     expect(wire[1]).toBe(0x01);
     expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('accepte l’octet snappy même si le protocole ne l’annonçait pas', () => {
+    const framing = new BedrockFraming({ compressorInHeader: false });
+    framing.setCompression(0, 'snappy');
+    const packet = Uint8Array.from([0x01, 0x02, 0x03, 0x04]);
+    const payload = Uint8Array.from([BATCH_HEADER, 0x01, ...snappyCompress(batch(packet))]);
+
+    expect(framing.decode(payload)).toEqual([packet]);
   });
 
   it('accepte un flux zlib en plus du deflate brut', () => {

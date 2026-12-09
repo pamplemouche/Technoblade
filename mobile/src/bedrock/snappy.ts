@@ -39,7 +39,7 @@ function readLittle(bytes: Uint8Array, offset: number, count: number): number {
   return value >>> 0;
 }
 
-export function snappyDecompress(bytes: Uint8Array): Uint8Array {
+function decompressBlock(bytes: Uint8Array): Uint8Array {
   const header = readUvarint(bytes, 0);
   if (header.value > MAX_BATCH_BYTES) {
     throw new Error(`snappy : sortie de ${header.value} octets (plafond 8 Mo)`);
@@ -56,10 +56,11 @@ export function snappyDecompress(bytes: Uint8Array): Uint8Array {
       let length = (tag >>> 2) + 1;
       if (length > 60) {
         const extra = length - 60;
+        if (extra > 4 || input + extra > bytes.length) throw new Error('snappy : longueur de littéral tronquée');
         length = readLittle(bytes, input, extra) + 1;
         input += extra;
       }
-      if (input + length > bytes.length || written + length > output.length) {
+      if (length <= 0 || input + length > bytes.length || length > output.length - written) {
         throw new Error('snappy : littéral hors limites');
       }
       output.set(bytes.subarray(input, input + length), written);
@@ -83,8 +84,12 @@ export function snappyDecompress(bytes: Uint8Array): Uint8Array {
       offset = readLittle(bytes, input, 4);
       input += 4;
     }
-    if (offset === 0 || offset > written || written + length > output.length) {
-      throw new Error('snappy : copie hors limites');
+    // `offset > written` protège aussi les copies qui se chevauchent : elles
+    // ne peuvent recopier que des octets déjà produits.
+    if (offset <= 0 || offset > written || length <= 0 || length > output.length - written) {
+      throw new Error(
+        `snappy : copie hors limites (offset=${offset}, écrit=${written}, longueur=${length}, sortie=${output.length})`,
+      );
     }
     for (let index = 0; index < length; index += 1) {
       output[written] = output[written - offset];
@@ -94,6 +99,26 @@ export function snappyDecompress(bytes: Uint8Array): Uint8Array {
 
   if (written !== output.length) throw new Error(`snappy : ${written} octets sur ${output.length}`);
   return output;
+}
+
+/**
+ * Certains serveurs (dont 2b2tPE) ajoutent un CRC32C de 4 octets au bloc
+ * Snappy. Le bloc se termine de toute façon dès que la longueur annoncée est
+ * atteinte ; si la lecture stricte échoue, on retente sans ce suffixe.
+ */
+export function snappyDecompress(bytes: Uint8Array): Uint8Array {
+  try {
+    return decompressBlock(bytes);
+  } catch (error) {
+    if (bytes.length > 4) {
+      try {
+        return decompressBlock(bytes.subarray(0, bytes.length - 4));
+      } catch {
+        // pas un simple CRC final
+      }
+    }
+    throw error;
+  }
 }
 
 export function snappyCompress(bytes: Uint8Array): Uint8Array {

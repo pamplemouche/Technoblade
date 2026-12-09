@@ -145,4 +145,46 @@ describe('codec Bedrock', () => {
     const packet = codec.encode('animate', { action_id: 'swing_arm', runtime_entity_id: 1n });
     expect(codec.decode(packet)).toMatchObject({ name: 'animate', params: { action_id: 'swing_arm' } });
   });
+
+  it('lit inventory_content 1.26.70 avec un extra NBT moderne', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+    const packet = Uint8Array.from([
+      0x31, // inventory_content
+      0x00, // window_id = inventory
+      0x01, // un objet
+      0x01, 0x00, // network_id = 1 (li16)
+      0x01, 0x00, // count = 1
+      0x00, // metadata
+      0x00, // has_stack_id
+      0x00, // block_runtime_id
+      0x04, // longueur de extra
+      0x0a, 0x00, 0x00, 0x00, // NBT compound vide, sans marqueur 0xFFFF
+    ]);
+
+    expect(modern.decode(packet)).toMatchObject({
+      name: 'inventory_content',
+      params: {
+        input: [{ network_id: 1, count: 1, extra: { nbt: { type: 'compound' } } }],
+      },
+    });
+  });
+
+  it('lit inventory_content 1.26.70 même si un extra est opaque', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+    const packet = Uint8Array.from([
+      0x31, 0x00, 0x02,
+      0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0xde, 0xad,
+      0x02, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+
+    expect(modern.decode(packet).params.input).toEqual([
+      { network_id: 1, count: 1, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: { raw: Uint8Array.from([0xde, 0xad]) } },
+      { network_id: 2, count: 3, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: {} },
+    ]);
+  });
+
+  it('lit inventory_content ancien avec un objet vide', () => {
+    const packet = Uint8Array.from([0x31, 0x00, 0x01, 0x00]);
+    expect(codec.decode(packet).params.input).toEqual([{ network_id: 0 }]);
+  });
 });
