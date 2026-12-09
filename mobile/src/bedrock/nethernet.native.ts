@@ -662,11 +662,11 @@ function toBytes(data: unknown): Uint8Array {
 }
 
 function parseTurnServers(result: any): { urls: string; username?: string; credential?: string }[] {
-  const servers = result?.TurnAuthServers ?? result?.turnAuthServers ?? [];
+  const servers = Array.isArray(result) ? result : result?.TurnAuthServers ?? result?.turnAuthServers ?? [];
   if (!Array.isArray(servers)) return [];
   const iceServers: { urls: string; username?: string; credential?: string }[] = [];
   for (const server of servers) {
-    const rawUrls = server?.Urls ?? server?.urls;
+    const rawUrls = server?.Urls ?? server?.urls ?? server?.Url ?? server?.url;
     const urls = Array.isArray(rawUrls) ? rawUrls : rawUrls ? [rawUrls] : [];
     const username = server?.Username ?? server?.username;
     const credential = server?.Password ?? server?.password ?? server?.Credential ?? server?.credential;
