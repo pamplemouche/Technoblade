@@ -397,12 +397,12 @@ export class BedrockCodec {
 
   /** 1.26 ajoute `category` au paquet `text` et déplace le message filtré. */
   get textHasCategory(): boolean {
-    return this.packetHasField('packet_text', 'category');
+    return this.packetHasField('packet_text', 'category') || this.protocolVersion >= 2225;
   }
 
   /** 1.26 encode `filtered_message` derrière `has_filtered_message`. */
   get textHasFilteredMessageFlag(): boolean {
-    return this.packetHasField('packet_text', 'has_filtered_message');
+    return this.packetHasField('packet_text', 'has_filtered_message') || this.protocolVersion >= 2225;
   }
 
   private packetHasField(packet: string, field: string): boolean {
@@ -410,9 +410,32 @@ export class BedrockCodec {
     return Array.isArray(fields) && fields.some((entry: any) => entry?.name === field);
   }
 
+  /**
+   * `packet_text` 1.26 mappe `category` et `type` en u8 : un champ absent
+   * produit « SizeOf error ... undefined is not in the mappings value ».
+   * On complète donc les champs du schéma avant tout appel à protodef.
+   */
+  private textParams(params: Record<string, any>): Record<string, any> {
+    const outgoing = { ...params };
+    if (outgoing.needs_translation === undefined) outgoing.needs_translation = false;
+    if (outgoing.category === undefined && this.textHasCategory) outgoing.category = 'authored';
+    if (outgoing.type === undefined) outgoing.type = 'chat';
+    if (outgoing.source_name === undefined) outgoing.source_name = '';
+    if (outgoing.message === undefined) outgoing.message = '';
+    if (outgoing.xuid === undefined) outgoing.xuid = '';
+    if (outgoing.platform_chat_id === undefined) outgoing.platform_chat_id = '';
+    if (outgoing.filtered_message === undefined) outgoing.filtered_message = '';
+    if (outgoing.has_filtered_message === undefined && this.textHasFilteredMessageFlag) {
+      outgoing.has_filtered_message = false;
+    }
+    return outgoing;
+  }
+
   encode(name: string, params: Record<string, any> = {}): Uint8Array {
     let outgoing = params;
-    if (name === 'resource_pack_client_response') {
+    if (name === 'text') {
+      outgoing = this.textParams(params);
+    } else if (name === 'resource_pack_client_response') {
       const status = params.response_status ?? params.response_status_name;
       outgoing = {
         ...params,

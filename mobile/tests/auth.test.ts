@@ -23,7 +23,7 @@ interface Call {
   body: string;
 }
 
-type Handler = (call: Call) => { status: number; body: unknown } | undefined;
+type Handler = (call: Call) => { status: number; body: unknown; headers?: Record<string, string> } | undefined;
 
 const running: Server[] = [];
 
@@ -49,7 +49,7 @@ async function serve(handler: Handler): Promise<{ base: string; calls: Call[] }>
         response.end('{}');
         return;
       }
-      response.writeHead(answer.status, { 'content-type': 'application/json' });
+      response.writeHead(answer.status, { 'content-type': 'application/json', ...(answer.headers ?? {}) });
       response.end(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
     });
   });
@@ -412,6 +412,96 @@ describe('RealmsClient — Realms Bedrock', () => {
 
     expect(address).toBe('51.79.1.2:19132');
     expect(calls[0].method).toBe('GET');
+  });
+
+  it('attend le réveil d’un Realm endormi (503 puis 200)', async () => {
+    let attempts = 0;
+    const { base, calls } = await serve((call) => {
+      if (call.path !== '/realms/worlds/1234/join') return undefined;
+      attempts += 1;
+      if (attempts === 1) {
+        return { status: 503, body: { errorMsg: 'starting' }, headers: { 'retry-after': '0' } };
+      }
+      if (attempts === 2) return { status: 503, body: { errorMsg: 'starting' } };
+      return { status: 200, body: { address: '51.79.1.2:19132' } };
+    });
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const statuses: string[] = [];
+    const delays: number[] = [];
+
+    const join = await client.join(
+      ACCOUNT,
+      { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10 },
+      {
+        onStatus: (status) => statuses.push(status),
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+        retryDelayMs: 1,
+      },
+    );
+
+    expect(join).toEqual({ protocol: 'DEFAULT', address: '51.79.1.2:19132' });
+    expect(attempts).toBe(3);
+    expect(calls).toHaveLength(3);
+    expect(statuses).toEqual(['Réveil du Realm en cours...', 'Réveil du Realm en cours...']);
+    expect(delays).toEqual([0, 1]);
+    expect(calls[0].headers['accept-language']).toContain('fr-FR');
+    expect(calls[0].headers['client-version']).toBe('1.26.60');
+  });
+
+  it('ignore une adresse de liste potentiellement périmée et interroge /join', async () => {
+    let attempts = 0;
+    const { base, calls } = await serve((call) => {
+      if (call.path !== '/realms/worlds/1234/join') return undefined;
+      attempts += 1;
+      return attempts === 1 ? { status: 503, body: {} } : { status: 200, body: { address: '51.79.1.2:19132' } };
+    });
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    const join = await client.join(
+      ACCOUNT,
+      { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10, address: '10.0.0.1:19132' },
+      { sleep: async () => undefined, retryDelayMs: 0 },
+    );
+
+    expect(join.address).toBe('51.79.1.2:19132');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('réessaie quand la jointure répond 200 sans adresse', async () => {
+    let attempts = 0;
+    const { base } = await serve((call) => {
+      if (call.path !== '/realms/worlds/1234/join') return undefined;
+      attempts += 1;
+      return attempts === 1 ? { status: 200, body: {} } : { status: 200, body: { address: '51.79.1.2:19132' } };
+    });
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const statuses: string[] = [];
+
+    const join = await client.join(
+      ACCOUNT,
+      { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10 },
+      { onStatus: (status) => statuses.push(status), sleep: async () => undefined, retryDelayMs: 0 },
+    );
+
+    expect(join.address).toBe('51.79.1.2:19132');
+    expect(attempts).toBe(2);
+    expect(statuses).toEqual(['Réveil du Realm en cours...']);
+  });
+
+  it('abandonne proprement après la fenêtre de réveil', async () => {
+    const { base, calls } = await serve(() => ({ status: 503, body: { errorMsg: 'starting' } }));
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    await expect(
+      client.join(
+        ACCOUNT,
+        { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10 },
+        { maxAttempts: 3, sleep: async () => undefined, retryDelayMs: 0 },
+      ),
+    ).rejects.toThrow(/ne s’est pas réveillé/);
+    expect(calls).toHaveLength(3);
   });
 
   it('décrit un Realm NetherNet sans le confondre avec RakNet', async () => {

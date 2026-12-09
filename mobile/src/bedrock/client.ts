@@ -432,7 +432,9 @@ export class BedrockClient {
         platform_chat_id: '',
         filtered_message: '',
       };
-      if (this.codec?.textHasCategory) params.category = 'authored';
+      // 1.26.60+ exige `category` dans le mapper du schéma. Le protocole
+      // reste le filet de sécurité si le schéma n'expose pas le champ.
+      if (this.codec?.textHasCategory || this.protocolVersion >= 2225) params.category = 'authored';
       if (this.codec?.textHasFilteredMessageFlag) params.has_filtered_message = false;
 
       this.send('text', params);

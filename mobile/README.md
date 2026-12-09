@@ -34,7 +34,10 @@ la seed dans le navigateur.
    services Minecraft + TURN). `NETHERNET` (legacy) utilise
    `/ws/v1.0/signaling/{id}`, des messages JSON plats et une offre sans trickle ;
    son jeton doit porter `mc-signaling-usewebsockets`. L'API Realms attend
-   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`.
+   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`. Si le Realm dort, `/join`
+   répond `503` (ou un corps vide) pendant que l'instance démarre : l'app
+   réessaie jusqu'à 60 s en respectant `Retry-After` et affiche
+   **Réveil du Realm en cours...** au lieu d'échouer immédiatement.
 
 Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
 WebRTC natif : utilisez l'app iOS ou Android.
@@ -174,7 +177,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-273 tests actifs et 4 ignorés (277 avec le serveur de référence `bedrock-protocol`).
+279 tests actifs et 4 ignorés (283 avec le serveur de référence `bedrock-protocol`).
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -205,7 +208,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             273 tests actifs
+tests/             279 tests actifs
 ```
 
 ## Limites

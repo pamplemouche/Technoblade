@@ -138,6 +138,18 @@ describe('client Bedrock authentifié', () => {
     ]);
   });
 
+  it('ajoute category dès 1.26 même si le schéma ne l’expose pas encore', () => {
+    const client = new SpyClient();
+    client.status = 'playing';
+    (client as any).protocolVersion = 2225;
+    (client as any).codec = { textHasCategory: false, textHasFilteredMessageFlag: false };
+    (client as any).loginOptions = { profile: { name: 'Gamertag', uuid: 'x', xuid: '1234' } };
+
+    client.sendChat('gg');
+
+    expect(client.sent[0].params.category).toBe('authored');
+  });
+
   it('garde le format text 1.21.70 et refuse l’envoi hors jeu', () => {
     const client = new SpyClient();
     (client as any).codec = new BedrockCodec(schemaForProtocol(786));

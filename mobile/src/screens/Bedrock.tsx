@@ -56,6 +56,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
 
   const [realmList, setRealmList] = useState<Realm[] | null>(null);
   const [realmError, setRealmError] = useState<string | null>(null);
+  const [realmStatus, setRealmStatus] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [loadingRealms, setLoadingRealms] = useState(false);
@@ -179,11 +180,13 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
 
   const joinRealm = async (realm: Realm) => {
     setRealmError(null);
+    setRealmStatus(null);
     setSessionError(null);
     setJoining(realm.id);
     try {
       const fresh = await accountStore.fresh();
-      const join = await realms.join(fresh, realm);
+      const join = await realms.join(fresh, realm, { onStatus: setRealmStatus });
+      setRealmStatus(null);
       if (join.protocol !== 'DEFAULT') {
         if (!join.networkId) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
         const identity = await identityFor(fresh, true, join.signalProtocol === 'legacy');
@@ -210,6 +213,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       );
     } finally {
       setJoining(null);
+      setRealmStatus(null);
     }
   };
 
@@ -422,18 +426,18 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
   };
 
   const sendChat = () => {
-    const message = chatDraft.trim();
-    if (!message) return;
-    const client = sessionClient.current;
-    if (!client) {
-      reportChatError('aucune session ouverte');
-      return;
-    }
-    if (client.status !== 'playing') {
-      reportChatError(`session « ${client.status} » : attendez l’apparition en jeu`);
-      return;
-    }
     try {
+      const message = chatDraft.trim();
+      if (!message) return;
+      const client = sessionClient.current;
+      if (!client) {
+        reportChatError('aucune session ouverte');
+        return;
+      }
+      if (client.status !== 'playing') {
+        reportChatError(`session « ${client.status} » : attendez l’apparition en jeu`);
+        return;
+      }
       client.sendChat(message);
       setChatDraft('');
     } catch (failure) {
@@ -557,6 +561,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
             </Pressable>
           </View>
         ))}
+        {realmStatus ? <Body muted>{realmStatus}</Body> : null}
         <ErrorText>{realmError}</ErrorText>
       </Card>
 

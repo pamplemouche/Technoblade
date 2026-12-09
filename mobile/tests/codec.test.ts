@@ -177,6 +177,24 @@ describe('codec Bedrock', () => {
     });
   });
 
+  it('complète les champs text 1.26 absents avant la sérialisation', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+
+    const packet = modern.encode('text', { message: 'gg' });
+
+    expect(modern.decode(packet)).toMatchObject({
+      name: 'text',
+      params: {
+        needs_translation: false,
+        category: 'authored',
+        type: 'chat',
+        message: 'gg',
+        xuid: '',
+        has_filtered_message: false,
+      },
+    });
+  });
+
   it('garde filtered_message nu dans le paquet text 1.21.70', () => {
     expect(codec.textHasCategory).toBe(false);
     expect(codec.textHasFilteredMessageFlag).toBe(false);
