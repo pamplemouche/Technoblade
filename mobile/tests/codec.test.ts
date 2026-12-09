@@ -146,6 +146,52 @@ describe('codec Bedrock', () => {
     expect(codec.decode(packet)).toMatchObject({ name: 'animate', params: { action_id: 'swing_arm' } });
   });
 
+  it('encode le paquet text 1.26.70 avec category et has_filtered_message', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+    expect(modern.textHasCategory).toBe(true);
+    expect(modern.textHasFilteredMessageFlag).toBe(true);
+
+    const packet = modern.encode('text', {
+      needs_translation: false,
+      category: 'authored',
+      type: 'chat',
+      source_name: 'Gamertag',
+      message: 'gg',
+      xuid: '1234',
+      platform_chat_id: '',
+      filtered_message: '',
+      has_filtered_message: false,
+    });
+
+    expect(modern.decode(packet)).toMatchObject({
+      name: 'text',
+      params: {
+        needs_translation: false,
+        category: 'authored',
+        type: 'chat',
+        source_name: 'Gamertag',
+        message: 'gg',
+        xuid: '1234',
+        has_filtered_message: false,
+      },
+    });
+  });
+
+  it('garde filtered_message nu dans le paquet text 1.21.70', () => {
+    expect(codec.textHasCategory).toBe(false);
+    expect(codec.textHasFilteredMessageFlag).toBe(false);
+    const packet = codec.encode('text', {
+      needs_translation: false,
+      type: 'chat',
+      source_name: 'Gamertag',
+      message: 'gg',
+      xuid: '',
+      platform_chat_id: '',
+      filtered_message: '',
+    });
+    expect(codec.decode(packet).params.filtered_message).toBe('');
+  });
+
   it('lit inventory_content 1.26.70 avec un extra NBT moderne', () => {
     const modern = new BedrockCodec(schemaForProtocol(2225));
     const packet = Uint8Array.from([

@@ -112,6 +112,72 @@ describe('client Bedrock authentifié', () => {
     expect(client.status).toBe('playing');
   });
 
+  it('envoie le chat 1.26 avec category, xuid et le Gamertag', () => {
+    const client = new SpyClient();
+    client.status = 'playing';
+    (client as any).codec = new BedrockCodec(schemaForProtocol(2225));
+    (client as any).loginOptions = { profile: { name: 'Gamertag', uuid: 'x', xuid: '1234' } };
+
+    client.sendChat('  gg  ');
+
+    expect(client.sent).toEqual([
+      {
+        name: 'text',
+        params: {
+          needs_translation: false,
+          type: 'chat',
+          source_name: 'Gamertag',
+          message: 'gg',
+          xuid: '1234',
+          platform_chat_id: '',
+          filtered_message: '',
+          category: 'authored',
+          has_filtered_message: false,
+        },
+      },
+    ]);
+  });
+
+  it('garde le format text 1.21.70 et refuse l’envoi hors jeu', () => {
+    const client = new SpyClient();
+    (client as any).codec = new BedrockCodec(schemaForProtocol(786));
+    (client as any).loginOptions = { profile: { name: 'Gamertag', uuid: 'x', xuid: '1234' } };
+    const logs: string[] = [];
+    client.onLog = (message) => logs.push(message);
+
+    client.status = 'logged_in';
+    client.sendChat('gg');
+    expect(client.sent).toEqual([]);
+    expect(logs[0]).toMatch(/envoi ignoré/);
+
+    client.status = 'playing';
+    client.sendChat('gg');
+    expect(client.sent[0].params).toMatchObject({
+      type: 'chat',
+      source_name: 'Gamertag',
+      message: 'gg',
+      filtered_message: '',
+    });
+    expect(client.sent[0].params.category).toBeUndefined();
+  });
+
+  it('n’envoie pas un message vide et journalise une erreur de sérialisation', () => {
+    const client = new SpyClient();
+    client.status = 'playing';
+    (client as any).codec = new BedrockCodec(schemaForProtocol(2225));
+    const logs: string[] = [];
+    client.onLog = (message) => logs.push(message);
+
+    client.sendChat('   ');
+    expect(client.sent).toEqual([]);
+
+    (client as any).send = () => {
+      throw new Error('socket fermé');
+    };
+    expect(() => client.sendChat('gg')).not.toThrow();
+    expect(logs.some((line) => line.includes('socket fermé'))).toBe(true);
+  });
+
   it('signale son entité et demande le terrain quand le joueur apparaît', () => {
     const client = new SpyClient();
     client.feed('start_game', { runtime_entity_id: 7n, player_position: { x: 0, y: 0, z: 0 }, player_gamemode: 'creative', world_name: '' });

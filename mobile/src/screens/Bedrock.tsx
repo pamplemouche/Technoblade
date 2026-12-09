@@ -297,6 +297,10 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       // Un ordre écrit dans le chat est exécuté tel quel par l'agent.
       sessionAgent.current?.hear(message);
     };
+    client.onLog = (message: string) => {
+      state.journal = [message, ...state.journal].slice(0, 12);
+      publish();
+    };
     client.onError = (failure: Error) => {
       sessionAgent.current?.stop();
       sessionAgent.current = null;
@@ -409,11 +413,32 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     );
   };
 
+  const reportChatError = (message: string) => {
+    const line = `chat · ${message}`;
+    setSessionError(message);
+    setSession((current) =>
+      current ? { ...current, journal: [line, ...current.journal].slice(0, 12) } : current
+    );
+  };
+
   const sendChat = () => {
     const message = chatDraft.trim();
-    if (!message || !sessionClient.current) return;
-    sessionClient.current.sendChat(message);
-    setChatDraft('');
+    if (!message) return;
+    const client = sessionClient.current;
+    if (!client) {
+      reportChatError('aucune session ouverte');
+      return;
+    }
+    if (client.status !== 'playing') {
+      reportChatError(`session « ${client.status} » : attendez l’apparition en jeu`);
+      return;
+    }
+    try {
+      client.sendChat(message);
+      setChatDraft('');
+    } catch (failure) {
+      reportChatError(failure instanceof Error ? failure.message : 'envoi du message impossible');
+    }
   };
 
   const sendOrder = (text: string) => {

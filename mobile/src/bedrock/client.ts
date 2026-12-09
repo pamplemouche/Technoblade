@@ -190,6 +190,8 @@ export class BedrockClient {
 
   onStatus: (status: BedrockStatus, detail?: string) => void = () => undefined;
   onChat: (message: string) => void = () => undefined;
+  /** Erreur locale non fatale (ex. envoi de chat refusé), à afficher au journal. */
+  onLog: (message: string) => void = () => undefined;
   onError: (error: Error) => void = () => undefined;
   onDisconnect: (message: string) => void = () => undefined;
   onSpawn: (spawn: SpawnState) => void = () => undefined;
@@ -381,16 +383,49 @@ export class BedrockClient {
 
   /** Message de discussion (paquet `text`). */
   sendChat(message: string): void {
-    const name = this.loginOptions?.profile.name ?? '';
-    this.send('text', {
-      type: 'chat',
-      needs_translation: false,
-      source_name: name,
-      message,
-      xuid: '',
-      platform_chat_id: '',
-      filtered_message: '',
-    });
+    try {
+      this.sendTextPacket(message, 'chat');
+    } catch (error) {
+      this.reportChatError(error);
+    }
+  }
+
+  /**
+   * Construit le paquet `text` (0x09) selon la version du schéma : 1.26 exige
+   * `category` et `has_filtered_message`, 1.21 attend `filtered_message` nu.
+   */
+  sendTextPacket(message: string, type: 'chat' | 'whisper' | 'announcement' = 'chat'): void {
+    try {
+      const text = String(message ?? '').trim();
+      if (!text) return;
+      if (this.status !== 'playing') {
+        this.onLog(`chat · envoi ignoré : session « ${this.status} », attendez l’apparition en jeu`);
+        return;
+      }
+
+      const profile = this.loginOptions?.profile;
+      const params: Record<string, any> = {
+        needs_translation: false,
+        type,
+        source_name: this.username || profile?.name || 'Technoblade',
+        message: text,
+        xuid: String(profile?.xuid ?? ''),
+        platform_chat_id: '',
+        filtered_message: '',
+      };
+      if (this.codec?.textHasCategory) params.category = 'authored';
+      if (this.codec?.textHasFilteredMessageFlag) params.has_filtered_message = false;
+
+      this.send('text', params);
+    } catch (error) {
+      this.reportChatError(error);
+    }
+  }
+
+  private reportChatError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`chat : ${message}`);
+    this.onLog(`chat · ${message}`);
   }
 
   /** Envoie une entrée joueur : déplacement et orientation. */

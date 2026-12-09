@@ -1,6 +1,7 @@
 import { deflate, deflateRaw } from 'pako';
 import { describe, expect, it } from 'vitest';
 import { BATCH_HEADER, BedrockFraming, MAX_BATCH_BYTES, readVarInts } from '../src/bedrock/frame';
+import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
 import { snappyCompress } from '../src/bedrock/snappy';
 
 function batch(...packets: Uint8Array[]): Uint8Array {
@@ -59,6 +60,29 @@ describe('trame Bedrock 0xFE', () => {
     const packet = Uint8Array.from([0x01, 0x02, 0x03, 0x04]);
     const wire = framing.encode(packet);
 
+    expect(wire[1]).toBe(0x01);
+    expect(framing.decode(wire)).toEqual([packet]);
+  });
+
+  it('emballe un text 1.26 dans le lot avec l’algorithme actif', () => {
+    const codec = new BedrockCodec(schemaForProtocol(2225));
+    const framing = new BedrockFraming();
+    framing.setCompression(0, 'snappy');
+    const packet = codec.encode('text', {
+      needs_translation: false,
+      category: 'authored',
+      type: 'chat',
+      source_name: 'Gamertag',
+      message: 'gg',
+      xuid: '1234',
+      platform_chat_id: '',
+      filtered_message: '',
+      has_filtered_message: false,
+    });
+
+    const wire = framing.encode(packet);
+
+    expect(wire[0]).toBe(BATCH_HEADER);
     expect(wire[1]).toBe(0x01);
     expect(framing.decode(wire)).toEqual([packet]);
   });
