@@ -39,6 +39,17 @@ describe('codec Bedrock', () => {
     expect(JSON.parse(decoded.params.tokens.identity).chain).toHaveLength(1);
   });
 
+  it('encode resource_pack_client_response avec le schéma 1.21.70', () => {
+    const packet = codec.encode('resource_pack_client_response', {
+      response_status: 'completed',
+      resourcepackids: [],
+    });
+    expect(codec.decode(packet)).toMatchObject({
+      name: 'resource_pack_client_response',
+      params: { response_status: 'completed' },
+    });
+  });
+
   it('encode resource_pack_client_response avec le schéma 1.26.60', () => {
     const modern = new BedrockCodec(schemaForProtocol(2225));
     const packet = modern.encode('resource_pack_client_response', {
