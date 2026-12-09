@@ -445,9 +445,15 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     const order = text.trim();
     const agent = sessionAgent.current;
     if (!order || !agent) return;
+    // Un ordre explicite prend immédiatement la main sur « Laisser jouer »,
+    // même si l'agent avait été mis en pause.
+    if (!agent.isRunning) agent.start();
+    agent.setAutonomy(false);
     agent.hear(order);
     setSession((current) =>
-      current ? { ...current, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) } : current
+      current
+        ? { ...current, autonomy: false, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) }
+        : current
     );
     setOrderDraft('');
   };
@@ -461,6 +467,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       setSession((current) => (current ? { ...current, autonomy: false } : current));
       return;
     }
+    agent.setAutonomy(true);
     agent.start();
     setSession((current) => (current ? { ...current, autonomy: true } : current));
   };

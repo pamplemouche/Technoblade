@@ -10,6 +10,7 @@ import { NetherNetInfo, NetherNetOptions, NetherNetTransport } from './nethernet
 export class NetherNetClient implements NetherNetTransport {
   onGamePacket: (payload: Uint8Array) => void = () => undefined;
   onClose: (reason: string) => void = () => undefined;
+  onOpen: () => void = () => undefined;
 
   async connect(_options: NetherNetOptions): Promise<NetherNetInfo> {
     throw new Error('NetherNet exige l’application iOS ou Android (WebRTC natif indisponible ici).');

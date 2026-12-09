@@ -335,28 +335,17 @@ export class BedrockClient {
       }
     }
 
-    if (transport === 'nethernet') {
-      const nether = new NetherNetClient();
-      this.nether = nether;
-      nether.onGamePacket = (payload) => this.handlePayload(payload);
-      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
-      await nether.connect({
-        host,
-        port,
-        identity: options.identity,
-        secure,
-        onServerKey: options.onServerKey,
-        ...options.netherNet,
-      });
-    }
-
     this.transport = transport;
     this.serverLabel = options.serverLabel ?? `${host}:${port}`;
     this.username = options.profile.name;
     this.codec = new BedrockCodec(schemaForProtocol(protocolVersion));
     this.protocolVersion = protocolVersion;
     this.version = version || this.codec.version;
-    this.framing = new BedrockFraming({ compressorInHeader: protocolVersion >= 649 });
+    // NetherNet transporte le lot Bedrock sans l'enveloppe `0xFE` de RakNet.
+    this.framing = new BedrockFraming({
+      compressorInHeader: protocolVersion >= 649,
+      batchHeader: transport !== 'nethernet',
+    });
 
     const keys = options.keys ?? generateKeyPair();
     this.loginOptions = {
@@ -371,6 +360,36 @@ export class BedrockClient {
       language: options.language,
     };
 
+    if (transport === 'nethernet') {
+      const nether = new NetherNetClient();
+      this.nether = nether;
+      nether.onGamePacket = (payload) => this.handlePayload(payload);
+      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
+      // Le relais Realms ferme un canal qui ne parle pas tout de suite :
+      // `0xC1` part dans le même tour que l'ouverture du canal.
+      let handshakeStarted = false;
+      const startOnce = () => {
+        if (handshakeStarted) return;
+        handshakeStarted = true;
+        this.startHandshake();
+      };
+      nether.onOpen = startOnce;
+      await nether.connect({
+        host,
+        port,
+        identity: options.identity,
+        secure,
+        onServerKey: options.onServerKey,
+        ...options.netherNet,
+      });
+      startOnce();
+      return;
+    }
+
+    this.startHandshake();
+  }
+
+  private startHandshake(): void {
     // `request_network_settings` n'existe qu'à partir de 1.19.20 (554).
     // 2b2tPE annonce 419 : lui envoyer ce paquet le laisserait sans réponse.
     if (this.protocolVersion >= 554) {

@@ -96,6 +96,13 @@ décompression et aux réassemblages RakNet ; les définitions statiques
 (`BiomeDefinitionList`, `CreativeContent`, `CraftingData`, `TrimData`,
 `AvailableActorIdentifiers`) sont ignorées avant tout décodage JS.
 
+NetherNet utilise le même lot de sous-paquets, mais **sans l'en-tête `0xFE`**
+de RakNet : le DTLS du canal WebRTC protège déjà la session. `0xC1` part dès
+l'ouverture du `ReliableDataChannel`, avant même que `connect()` ne rende ; la
+compression annoncée par `0x8F` ne s'applique qu'après sa réception. Une
+fermeture du canal journalise l'état `ice`, `pc`, `sctp` et le motif fourni par
+le pair.
+
 `ConnectionRequestAccepted` peut annoncer moins de 20 adresses internes
 (CubeCraft en envoie 10) : le nombre est déduit du reste du paquet. Les trames
 RakNet fragmentées (`0x10`) sont stockées par `splitID`, réassemblées dans
@@ -167,7 +174,7 @@ Les tests d'authentification parlent à un **vrai serveur HTTP local** ; les tes
 Bedrock vérifient les JWT, les clés et le déchiffrement contre
 `bedrock-protocol` (installé seulement en CI, version figée). Rien n'est simulé
 en dehors des réponses des services Microsoft et Mojang. La suite compte
-269 tests actifs et 4 ignorés.
+273 tests actifs et 4 ignorés (277 avec le serveur de référence `bedrock-protocol`).
 
 ## Compte Microsoft : ce qui est stocké
 
@@ -198,7 +205,7 @@ src/
 ├── screens/       Play, Account, Dashboard, Mind, Device
 └── theme.ts
 assets/            wiki.json, bedrock/*.json (schémas de paquets)
-tests/             269 tests actifs
+tests/             273 tests actifs
 ```
 
 ## Limites
