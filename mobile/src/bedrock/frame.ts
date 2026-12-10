@@ -177,6 +177,8 @@ export class BedrockFraming {
     let plaintext: Uint8Array;
     if (this.cipher) {
       // Chiffré : toujours l'octet de compresseur, comme le fait BDS.
+      // Le checksum couvre l'octet de compresseur + le lot compressé ; il est
+      // ajouté AVANT le chiffrement, et 0xFE reste hors du chiffrement.
       const compressed = this.compressBatch(batch);
       plaintext = Uint8Array.from([compressed.header, ...compressed.data]);
       const checksum = packetChecksum(plaintext, this.sendCounter, this.secretKey!);

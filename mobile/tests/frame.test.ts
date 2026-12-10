@@ -2,6 +2,7 @@ import { deflate, deflateRaw } from 'pako';
 import { describe, expect, it } from 'vitest';
 import { BATCH_HEADER, BedrockFraming, MAX_BATCH_BYTES, readVarInts } from '../src/bedrock/frame';
 import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
+import { packetChecksum } from '../src/bedrock/crypto';
 import { snappyCompress } from '../src/bedrock/snappy';
 
 function batch(...packets: Uint8Array[]): Uint8Array {
@@ -149,5 +150,31 @@ describe('trame Bedrock 0xFE', () => {
   it('refuse un lot tronqué avec un offset explicite', () => {
     expect(() => readVarInts(Uint8Array.from([0x05, 0x01]))).toThrow(/lot Bedrock tronqué/);
     expect(() => readVarInts(Uint8Array.from([0x80]))).toThrow(/VarInt/);
+  });
+
+  it('ajoute le checksum avant le chiffrement et avant 0xFE', () => {
+    const key = Uint8Array.from({ length: 32 }, (_, index) => index);
+    const iv = Uint8Array.from([...key.subarray(0, 12), 0, 0, 0, 2]);
+    let captured: Uint8Array | null = null;
+    const framing = new BedrockFraming();
+    framing.enableEncryption(key, iv, {
+      encrypt: (data) => {
+        captured = Uint8Array.from(data);
+        return data;
+      },
+      decrypt: (data) => data,
+    });
+    framing.setCompression(0, 'none');
+
+    const wire = framing.encode(Uint8Array.from([0x04]));
+
+    expect(wire[0]).toBe(BATCH_HEADER);
+    expect(captured).not.toBeNull();
+    const plaintext = captured!;
+    // 0xFF (aucun compresseur) + VarInt 1 + paquet 0x04, puis 8 octets de checksum.
+    expect(Array.from(plaintext.subarray(0, plaintext.length - 8))).toEqual([0xff, 0x01, 0x04]);
+    expect(Array.from(plaintext.subarray(-8))).toEqual(
+      Array.from(packetChecksum(plaintext.subarray(0, plaintext.length - 8), 0n, key)),
+    );
   });
 });

@@ -6,9 +6,19 @@
  * — d'où ce test, qui en fabrique une exprès.
  */
 
+import { createCipheriv, createECDH } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { p384 } from '@noble/curves/nist.js';
-import { Bytes, decodeJwt, generateKeyPair, signJwt, verifyJwtSignature } from '../src/bedrock/crypto';
+import {
+  Bytes,
+  createCipher,
+  decodeJwt,
+  deriveSessionKeys,
+  generateKeyPair,
+  sharedSecret,
+  signJwt,
+  verifyJwtSignature,
+} from '../src/bedrock/crypto';
 
 const ORDER = p384.Point.Fn.ORDER as bigint;
 
@@ -62,5 +72,40 @@ describe('signature des jetons', () => {
     expect(() => verifyJwtSignature(`${header}.${payload}.${tampered.toString('base64url')}`)).toThrow(
       'signature du jeton invalide',
     );
+  });
+});
+
+describe('clé de session Bedrock', () => {
+  it('calcule le même secret ECDH que Node', () => {
+    const client = generateKeyPair();
+    const server = generateKeyPair();
+    const ecdh = createECDH('secp384r1');
+    ecdh.setPrivateKey(Buffer.from(client.privateKey));
+    const expected = ecdh.computeSecret(Buffer.from(server.publicKey));
+
+    expect(Array.from(sharedSecret(client.privateKey, server.publicKey))).toEqual(Array.from(expected));
+  });
+
+  it('construit l’IV GCM complet : 12 octets de clé puis 00 00 00 02', () => {
+    const client = generateKeyPair();
+    const server = generateKeyPair();
+    const salt = new TextEncoder().encode('🧂');
+    const { secretKey, iv } = deriveSessionKeys(client.privateKey, server.publicKey, salt);
+
+    expect(iv).toHaveLength(16);
+    expect(Array.from(iv.subarray(0, 12))).toEqual(Array.from(secretKey.subarray(0, 12)));
+    expect(Array.from(iv.subarray(12))).toEqual([0, 0, 0, 2]);
+  });
+
+  it('chiffre en AES-256-CTR avec un compteur continu, comme Node', () => {
+    const key = Uint8Array.from({ length: 32 }, (_, index) => (index * 7) & 0xff);
+    const iv = Uint8Array.from([...key.subarray(0, 12), 0, 0, 0, 2]);
+    const data = Uint8Array.from({ length: 53 }, (_, index) => (index * 11) & 0xff);
+
+    const ours = createCipher(key, iv).encrypt(data);
+    const node = createCipheriv('aes-256-ctr', Buffer.from(key), Buffer.from(iv));
+    const expected = Buffer.concat([node.update(Buffer.from(data)), node.final()]);
+
+    expect(Array.from(ours)).toEqual(Array.from(expected));
   });
 });

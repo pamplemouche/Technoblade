@@ -8,7 +8,7 @@
  */
 
 import skinData from '../../assets/bedrock/skin.json';
-import { KeyPair, base64Decode, deriveSessionKeys, signJwt, verifyJwtSignature } from './crypto';
+import { KeyPair, base64Decode, base64Encode, deriveSessionKeys, signJwt, verifyJwtSignature } from './crypto';
 import { normalizeUuid, randomUuid } from './uuid';
 
 export interface Profile {
@@ -39,6 +39,49 @@ export interface LoginOptions {
 }
 
 const TITLE_ID = '89692877';
+
+/**
+ * Le protocole suffit à fixer `GameVersion` : un Realm 1.26.60 annonce 2225,
+ * même si l'interface a gardé une version lisible plus ancienne.
+ */
+const GAME_VERSION_BY_PROTOCOL: Record<number, string> = {
+  2225: '1.26.60',
+  786: '1.21.70',
+};
+
+export function gameVersionFor(protocolVersion: number, fallback = ''): string {
+  return GAME_VERSION_BY_PROTOCOL[protocolVersion] ?? (fallback || '1.26.60');
+}
+
+function randomHex(bytes: number, upper = false): string {
+  const data = new Uint8Array(bytes);
+  for (let index = 0; index < bytes; index += 1) data[index] = Math.floor(Math.random() * 256);
+  const text = Array.from(data, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return upper ? text.toUpperCase() : text;
+}
+
+/**
+ * `DeviceId` n'a pas le même format selon `DeviceOS` et les Realms le
+ * vérifient : Android/Win32 = hex minuscule, iOS = hex majuscule, Xbox =
+ * base64 de 32 octets, Orbis = UUID.
+ */
+export function deviceIdFor(deviceOS?: number): string {
+  switch (deviceOS) {
+    case 1: // Android
+    case 7: // Win32
+    case 8: // Win10
+      return randomHex(16);
+    case 2: // iOS
+      return randomHex(16, true);
+    case 11: // Orbis
+      return randomUuid();
+    case 13: // Xbox
+      return base64Encode(Uint8Array.from({ length: 32 }, () => Math.floor(Math.random() * 256)));
+    default:
+      // Hors ligne/tests : l'ancien UUID reste accepté par les serveurs souples.
+      return randomUuid();
+  }
+}
 
 /** Le format du lot d'identité a changé en 1.21.90 (`newLoginIdentityFields`). */
 export function usesNewIdentityFields(protocolVersion: number): boolean {
@@ -71,10 +114,10 @@ export function buildUserChain(options: LoginOptions): string {
     ClientRandomId: Date.now() || 1,
     CurrentInputMode: 1,
     DefaultInputMode: 1,
-    DeviceId: randomUuid(),
+    DeviceId: deviceIdFor(options.deviceOS),
     DeviceModel: 'Technoblade Mobile',
     DeviceOS: options.deviceOS ?? 7, // 7 = Windows : valeur neutre pour un client maison
-    GameVersion: options.version,
+    GameVersion: gameVersionFor(options.protocolVersion, options.version),
     GuiScale: -1,
     LanguageCode: options.language ?? 'fr_FR',
     GraphicsMode: 1,
@@ -91,9 +134,14 @@ export function buildUserChain(options: LoginOptions): string {
     OverrideSkin: false,
     CompatibleWithClientSideChunkGen: false,
   };
-  if (options.protocolVersion >= 2225) payload.MaxViewDistance = 0;
-  if (options.protocolVersion >= 2225) payload.MemoryTier = 0;
-  if (options.protocolVersion >= 2225) payload.PlatformType = 0;
+  if (options.protocolVersion >= 2225) {
+    payload.FilterProfanity = false;
+    payload.ClientIsEditorCapable = false;
+    payload.ClientEditorConnectionIntent = 0;
+    payload.MaxViewDistance = 0;
+    payload.MemoryTier = 0;
+    payload.PlatformType = 0;
+  }
 
   return signJwt(payload, keys.privateKey, keys.publicKeyDer, {
     noTimestamp: true,

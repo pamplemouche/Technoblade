@@ -574,7 +574,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           Connexion directe à une adresse hôte:port : LAN, serveur dédié ou monde hors ligne.
           Le transport est détecté automatiquement : RakNet (UDP) ou NetherNet (WebRTC,
           Bedrock 26.60+). NetherNet demande un compte Microsoft pour signer l’identité.
-          Sur Aternos, utilisez le port 19132 et démarrez le serveur avant de vous connecter.
+          Sur Aternos, le port 19132 est forcé en RakNet : démarrez le serveur avant de vous connecter.
         </Body>
         <View style={styles.serverRow}>
           <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="192.168.1.20:19132 ou mon-serveur.aternos.me:19132" />

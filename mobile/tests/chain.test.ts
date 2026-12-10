@@ -230,4 +230,47 @@ describe('login avec une chaîne signée', () => {
     expect(identity.payload.certificateAuthority).toBe(true);
     expect(identity.payload.identityPublicKey).toBe(keys.publicKeyDer);
   });
+
+  it('aligne GameVersion sur le protocole 2225 du Realm 1.26.60', () => {
+    const keys = generateKeyPair();
+    const packet = buildLoginPacket({
+      profile: { name: 'Blade', uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+      keys,
+      protocolVersion: 2225,
+      version: '1.26.51',
+      serverAddress: 'https://123456:0',
+      deviceOS: 1,
+    });
+
+    const clientData = decodeJwt(packet.tokens.client).payload;
+    expect(packet.protocol_version).toBe(2225);
+    expect(clientData.GameVersion).toBe('1.26.60');
+    // Android : hex minuscule de 32 caractères, pas un UUID avec tirets.
+    expect(clientData.DeviceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(clientData.DeviceOS).toBe(1);
+    expect(clientData.SelfSignedId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('génère le DeviceId au format attendu par iOS et Xbox', () => {
+    const keys = generateKeyPair();
+    const ios = buildLoginPacket({
+      profile: { name: 'Blade', uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+      keys,
+      protocolVersion: 2225,
+      version: '1.26.60',
+      serverAddress: 'https://123456:0',
+      deviceOS: 2,
+    });
+    const xbox = buildLoginPacket({
+      profile: { name: 'Blade', uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+      keys,
+      protocolVersion: 2225,
+      version: '1.26.60',
+      serverAddress: 'https://123456:0',
+      deviceOS: 13,
+    });
+
+    expect(decodeJwt(ios.tokens.client).payload.DeviceId).toMatch(/^[0-9A-F]{32}$/);
+    expect(decodeJwt(xbox.tokens.client).payload.DeviceId).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+  });
 });

@@ -216,19 +216,16 @@ export class BedrockClient {
 
     // Aternos a déplacé tous ses serveurs Bedrock/Geyser sur le port 19132.
     // Un ancien port aléatoire reste dans les listes : on tente le port officiel
-    // avant de déclarer le serveur injoignable.
+    // avant de déclarer le serveur injoignable. Aternos reste un serveur UDP
+    // RakNet : ne jamais le basculer sur NetherNet à cause d'un /v1/join voisin.
     let aternosFallback = false;
-    if (transport === 'auto' && isAternosHost(host) && port !== 19132) {
-      aternosFallback = true;
-      const info = await probeNetherNet(host, 19132, 4_000);
-      if (info) {
+    if (transport === 'auto' && isAternosHost(host)) {
+      if (port !== 19132) {
+        aternosFallback = true;
         port = 19132;
-        secure = info.secure;
-        transport = 'nethernet';
-        protocolVersion = protocolVersion || Number(info.protocol) || 0;
-        version = version || info.version || '';
         this.setStatus('connecting', 'Aternos : port 19132 utilisé.');
       }
+      transport = 'raknet';
     }
 
     // Une adresse IPv4 + protocole connus suffisent pour RakNet : pas de ping
@@ -348,6 +345,12 @@ export class BedrockClient {
     });
 
     const keys = options.keys ?? generateKeyPair();
+    // Un Realm NetherNet attend une URL dans `ClientData.ServerAddress` ;
+    // RakNet attend le couple hôte:port classique.
+    const loginAddress =
+      transport === 'nethernet' && !/^https?:\/\//i.test(host)
+        ? `https://${host}:${port}`
+        : `${host}:${port}`;
     this.loginOptions = {
       profile: options.profile,
       keys,
@@ -355,7 +358,7 @@ export class BedrockClient {
       multiplayerToken: options.identity?.token,
       protocolVersion: this.protocolVersion || this.codec.protocolVersion,
       version: this.version,
-      serverAddress: `${host}:${port}`,
+      serverAddress: loginAddress,
       deviceOS: options.deviceOS,
       language: options.language,
     };
