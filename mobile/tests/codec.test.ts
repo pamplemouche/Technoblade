@@ -50,6 +50,17 @@ describe('codec Bedrock', () => {
     });
   });
 
+  it('encode RequestNetworkSettings 0xC1 avec le protocole 2225 en little-endian', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+    const packet = modern.encode('request_network_settings', { client_protocol: 2225 });
+
+    expect(packet[0]).toBe(0xc1);
+    expect(modern.decode(packet)).toMatchObject({
+      name: 'request_network_settings',
+      params: { client_protocol: 2225 },
+    });
+  });
+
   it('encode resource_pack_client_response avec le schéma 1.26.60', () => {
     const modern = new BedrockCodec(schemaForProtocol(2225));
     const packet = modern.encode('resource_pack_client_response', {

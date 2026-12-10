@@ -49,11 +49,24 @@ const REALMS_RETRY_MAX_DELAY_MS = 10_000;
 export interface RealmsJoinOptions {
   /** Affiche l'attente dans l'écran Realms au lieu d'échouer au premier 503. */
   onStatus?: (message: string) => void;
+  /** Diagnostic de la réponse `/worlds/{id}/join`, affiché dans le journal. */
+  onLog?: (message: string) => void;
   maxAttempts?: number;
   timeoutMs?: number;
   retryDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+}
+
+/**
+ * `address` d'un Realm NetherNet est un identifiant de pair, parfois suivi
+ * du port RakNet (`12345:19132`). Le signaling attend uniquement l'identifiant.
+ */
+export function normalizeNetworkId(address: unknown): string | undefined {
+  const value = typeof address === 'string' ? address.trim() : '';
+  if (!value) return undefined;
+  const withoutPort = value.replace(/:\d+$/, '').trim();
+  return withoutPort || undefined;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -221,6 +234,12 @@ export class RealmsClient {
         throw new RealmsError('malformed', 'réponse de jointure illisible');
       }
 
+      const addressText = typeof body.address === 'string' ? body.address.trim() : '';
+      const protocolText = String(body.networkProtocol ?? 'DEFAULT');
+      options.onLog?.(
+        `Realms · join ${realm.id} : address=${addressText || '(vide)'} networkProtocol=${protocolText}`,
+      );
+
       if (!hasJoinPayload(body)) {
         lastDetail = 'réponse de jointure vide';
         if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
@@ -233,7 +252,7 @@ export class RealmsClient {
       if (protocol === 'NETHERNET_JSONRPC') {
         return {
           protocol,
-          networkId: body.address,
+          networkId: normalizeNetworkId(body.address),
           // La plupart des régions n'ont pas d'hôte `signal-<région>` : le
           // signaling global évite un WebSocket qui ne résout jamais.
           signalHost: undefined,
@@ -243,7 +262,7 @@ export class RealmsClient {
       if (protocol === 'NETHERNET') {
         return {
           protocol,
-          networkId: body.address,
+          networkId: normalizeNetworkId(body.address),
           signalHost: undefined,
           signalProtocol: 'legacy',
         };

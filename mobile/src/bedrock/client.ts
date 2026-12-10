@@ -396,6 +396,8 @@ export class BedrockClient {
       this.nether = nether;
       nether.onGamePacket = (payload) => this.handlePayload(payload);
       nether.onLog = (message) => this.onLog(message);
+      nether.onClose = (reason) =>
+        this.fail(new Error(`NetherNet fermé : ${reason.replace(/^NetherNet\s*:\s*/i, '')}`));
       nether.onClose = (reason) => {
         // Le journal doit porter la cause même quand `onError` est le seul
         // chemin visible dans la carte Session.
