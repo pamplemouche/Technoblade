@@ -183,9 +183,13 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     setRealmStatus(null);
     setSessionError(null);
     setJoining(realm.id);
+    const joinLogs: string[] = [];
     try {
       const fresh = await accountStore.fresh();
-      const join = await realms.join(fresh, realm, { onStatus: setRealmStatus });
+      const join = await realms.join(fresh, realm, {
+        onStatus: setRealmStatus,
+        onLog: (line) => joinLogs.push(line),
+      });
       setRealmStatus(null);
       if (join.protocol !== 'DEFAULT') {
         if (!join.networkId) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
@@ -193,16 +197,34 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         if (!identity.servicesToken || !identity.multiplayerToken) {
           throw new RealmsError('address', 'Jeton NetherNet incomplet : reconnectez le compte Microsoft.');
         }
-        await openSession(join.networkId, 0, realm.name, identity, `NetherNet · Realm de ${fresh.gamertag}`, {
-          networkId: join.networkId,
-          signalHost: join.signalHost,
-          signalProtocol: join.signalProtocol,
-        });
+        await openSession(
+          join.networkId,
+          0,
+          realm.name,
+          identity,
+          `NetherNet · Realm de ${fresh.gamertag}`,
+          {
+            networkId: join.networkId,
+            signalHost: join.signalHost,
+            signalProtocol: join.signalProtocol,
+          },
+          'realm',
+          joinLogs,
+        );
         return;
       }
       const endpoint = parseEndpoint(join.address ?? '');
       const identity = await identityFor(fresh);
-      await openSession(endpoint.host, endpoint.port, realm.name, identity, `Realm de ${fresh.gamertag}`);
+      await openSession(
+        endpoint.host,
+        endpoint.port,
+        realm.name,
+        identity,
+        `Realm de ${fresh.gamertag}`,
+        undefined,
+        'realm',
+        joinLogs,
+      );
     } catch (failure) {
       setRealmError(
         failure instanceof RealmsError || failure instanceof AuthError
@@ -226,6 +248,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     note?: string,
     netherNet?: { networkId: string; signalHost?: string; signalProtocol?: 'jsonrpc' | 'legacy' },
     origin: 'server' | 'realm' = 'realm',
+    initialJournal: string[] = [],
   ) => {
     const reportError = (message: string) => {
       if (origin === 'server') setServerError(message);
@@ -251,7 +274,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       autonomy: false,
       map: 'aucune zone reçue',
       seed: '',
-      journal: [],
+      journal: [...initialJournal],
     };
     const publish = () => {
       const stats = client?.mapStats;

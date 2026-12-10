@@ -364,7 +364,9 @@ export class BedrockClient {
       const nether = new NetherNetClient();
       this.nether = nether;
       nether.onGamePacket = (payload) => this.handlePayload(payload);
-      nether.onClose = (reason) => this.fail(new Error(`NetherNet fermé : ${reason}`));
+      nether.onLog = (message) => this.onLog(message);
+      nether.onClose = (reason) =>
+        this.fail(new Error(`NetherNet fermé : ${reason.replace(/^NetherNet\s*:\s*/i, '')}`));
       // Le relais Realms ferme un canal qui ne parle pas tout de suite :
       // `0xC1` part dans le même tour que l'ouverture du canal.
       let handshakeStarted = false;

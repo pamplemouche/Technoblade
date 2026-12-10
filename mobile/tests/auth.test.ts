@@ -534,6 +534,32 @@ describe('RealmsClient — Realms Bedrock', () => {
     });
   });
 
+  it('retire le port de l’identifiant NetherNet et journalise la jointure', async () => {
+    const { base } = await serve((call) =>
+      call.path === '/realms/worlds/1234/join'
+        ? {
+            status: 200,
+            body: {
+              address: '123456789:19132',
+              networkProtocol: 'NETHERNET_JSONRPC',
+            },
+          }
+        : undefined,
+    );
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const logs: string[] = [];
+
+    const join = await client.join(
+      ACCOUNT,
+      { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10 },
+      { onLog: (line) => logs.push(line) },
+    );
+
+    expect(join).toMatchObject({ protocol: 'NETHERNET_JSONRPC', networkId: '123456789' });
+    expect(logs[0]).toContain('address=123456789:19132');
+    expect(logs[0]).toContain('networkProtocol=NETHERNET_JSONRPC');
+  });
+
   it('accepte un Realm servi en NetherNet legacy', async () => {
     const { base } = await serve((call) =>
       call.path === '/realms/worlds/1234/join'

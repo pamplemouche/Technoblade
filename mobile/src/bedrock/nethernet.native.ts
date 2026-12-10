@@ -24,6 +24,7 @@ const CHANNEL_TIMEOUT_MS = 20_000;
 export class NetherNetClient implements NetherNetTransport {
   onGamePacket: (payload: Uint8Array) => void = () => undefined;
   onClose: (reason: string) => void = () => undefined;
+  onLog: (message: string) => void = () => undefined;
   onOpen: () => void = () => undefined;
 
   private pc: RTCPeerConnection | null = null;
@@ -40,6 +41,11 @@ export class NetherNetClient implements NetherNetTransport {
   private iceState = 'inconnu';
   private connectionState = 'inconnu';
   private sctpState = 'inconnu';
+  private sentPackets = 0;
+  private receivedPackets = 0;
+  private firstSent: string[] = [];
+  private firstReceived: string[] = [];
+  private lastPeerLog = '';
   private legacyCredentials: any = null;
   private legacyCredentialWaiters: Array<{
     resolve: (value: any) => void;
@@ -48,7 +54,16 @@ export class NetherNetClient implements NetherNetTransport {
   }> = [];
 
   async connect(options: NetherNetOptions): Promise<NetherNetInfo> {
+    if (options.onLog) this.onLog = options.onLog;
     return options.signaling === 'services' ? this.connectServices(options) : this.connectHttp(options);
+  }
+
+  private log(message: string): void {
+    try {
+      this.onLog(message);
+    } catch {
+      // Un journal ne doit jamais faire échouer le transport.
+    }
   }
 
   private async connectHttp(options: NetherNetOptions): Promise<NetherNetInfo> {
@@ -57,6 +72,7 @@ export class NetherNetClient implements NetherNetTransport {
     }
 
     const origin = `${options.secure ? 'https' : 'http'}://${options.host}:${options.port}`;
+    this.log(`NetherNet · signaling HTTP ${origin}`);
     const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     this.pc = pc;
 
@@ -72,17 +88,21 @@ export class NetherNetClient implements NetherNetTransport {
       const timer = setTimeout(() => reject(new Error('NetherNet : data channel non ouvert (UDP bloqué ?)')), CHANNEL_TIMEOUT_MS);
       reliable.onopen = () => {
         clearTimeout(timer);
+        this.log('NetherNet · ReliableDataChannel onopen (HTTP)');
         this.openChannel(resolve, reject);
       };
       reliable.onclose = (event: any) => {
         clearTimeout(timer);
         const detail = event?.reason ? String(event.reason) : undefined;
+        this.log(`NetherNet · ReliableDataChannel onclose (HTTP)${detail ? ` : ${detail}` : ''}`);
         this.notifyClosed('NetherNet : data channel fermé', detail);
         reject(new Error('NetherNet : data channel fermé'));
       };
       reliable.onerror = (event: any) => {
         clearTimeout(timer);
-        this.notifyClosed('NetherNet : erreur de data channel', errorDetail(event));
+        const detail = errorDetail(event);
+        this.log(`NetherNet · ReliableDataChannel onerror (HTTP)${detail ? ` : ${detail}` : ''}`);
+        this.notifyClosed('NetherNet : erreur de data channel', detail);
         reject(new Error('NetherNet : erreur de data channel'));
       };
       this.watchPeer(pc, (reason) => {
@@ -101,17 +121,20 @@ export class NetherNetClient implements NetherNetTransport {
       await waitForIce(pc);
       const local = pc.localDescription?.sdp ?? String((offer as any)?.sdp ?? '');
       if (!local) throw new Error('NetherNet : offre SDP absente');
-
       const networkId = randomNetworkId();
+      this.log(`NetherNet · offre SDP HTTP ${local.length} o, réseau ${networkId}`);
       const response = await fetch(`${origin}/v1/join/${networkId}`, {
         method: 'POST',
         headers: { 'content-type': 'application/sdp' },
         body: attachIdentity(local, options.identity),
       });
       if (!response.ok) {
+        this.log(`NetherNet · /v1/join/${networkId} → HTTP ${response.status}`);
         throw new Error(`NetherNet : signaling refusé (${response.status})`);
       }
-      const answer = verifyServerIdentity(await response.text());
+      const rawAnswer = await response.text();
+      this.log(`NetherNet · /v1/join/${networkId} → ${rawAnswer.length} o SDP`);
+      const answer = verifyServerIdentity(rawAnswer);
       await this.trustServer(answer.fingerprint, origin, options);
       await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: answer.sdp }));
       await opened;
@@ -176,6 +199,7 @@ export class NetherNetClient implements NetherNetTransport {
       protocol === 'jsonrpc'
         ? `wss://${host}/ws/v1.0/messaging/connect`
         : `wss://${host}/ws/v1.0/signaling/${localId}`;
+    this.log(`NetherNet · signaling ${protocol} ${url} (peer ${remoteId}, connexion ${connectionId})`);
     const headers =
       protocol === 'jsonrpc'
         ? { Authorization: options.mcToken, 'session-id': randomUuid(), 'request-id': randomUuid() }
@@ -190,6 +214,7 @@ export class NetherNetClient implements NetherNetTransport {
       const timer = setTimeout(() => reject(new Error('NetherNet : négociation services expirée')), CHANNEL_TIMEOUT_MS);
       const finish = () => clearTimeout(timer);
       ws.onopen = () => {
+        this.log('NetherNet · WebSocket signaling ouvert');
         this.pingTimer = setInterval(() => {
           if (ws.readyState === 1) {
             ws.send(
@@ -204,20 +229,26 @@ export class NetherNetClient implements NetherNetTransport {
       ws.onmessage = (event: { data: unknown }) => {
         try {
           const message = JSON.parse(String(event.data));
+          this.log(`NetherNet · ws ← ${summarizeMessage(message)}`);
           if (protocol === 'legacy') {
             this.handleLegacyMessage(message, ws, pending, remoteId, connectionId, failConnect);
           } else {
             this.handleServicesMessage(message, ws, pending, remoteId, connectionId, protocol, failConnect);
           }
         } catch (error) {
+          this.log(`NetherNet · ws ← illisible : ${preview(String(event.data))}`);
           failConnect(error instanceof Error ? error : new Error('message de signaling illisible'));
         }
       };
-      ws.onerror = () => failConnect(new Error('NetherNet : erreur du WebSocket de signaling'));
+      ws.onerror = () => {
+        this.log('NetherNet · WebSocket signaling onerror');
+        failConnect(new Error('NetherNet : erreur du WebSocket de signaling'));
+      };
       ws.onclose = (event: { code?: number; reason?: string }) => {
         clearTimeout(timer);
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = null;
+        this.log(`NetherNet · WebSocket signaling fermé (${event.code ?? '?'} ${event.reason ?? ''})`);
         if (!this.closed) failConnect(new Error(`NetherNet : signaling fermé (${event.code ?? '?'})`));
       };
     });
@@ -255,30 +286,40 @@ export class NetherNetClient implements NetherNetTransport {
           ? await this.waitLegacyCredentials()
           : await this.rpc(ws, pending, 'Signaling_TurnAuth_v1_0', []);
       const iceServers = parseTurnServers(turn);
+      this.log(
+        `NetherNet · TURN ${iceServers.length} serveur(s) : ${iceServers.map((server) => server.urls).join(', ') || '(aucun)'}`,
+      );
       const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
       this.pc = pc;
       this.remoteSet = false;
       this.pendingCandidates = [];
+      // Les deux canaux doivent exister dans l'offre : le serveur choisit le
+      // fiable pour Bedrock et peut ouvrir l'instable pour ses propres trames.
       const reliable: any = pc.createDataChannel('ReliableDataChannel', { ordered: true });
       const unreliable: any = pc.createDataChannel('UnreliableDataChannel', { ordered: false, maxRetransmits: 0 });
       reliable.binaryType = 'arraybuffer';
       unreliable.binaryType = 'arraybuffer';
       this.reliable = reliable;
       this.unreliable = unreliable;
+      this.log('NetherNet · canaux ReliableDataChannel + UnreliableDataChannel créés avant createOffer');
       this.wireChannel(reliable);
       reliable.onopen = () => {
         finish();
+        this.log('NetherNet · ReliableDataChannel onopen (services)');
         this.openChannel(resolveOpen, rejectOpen);
       };
       reliable.onclose = (event: any) => {
         finish();
         const detail = event?.reason ? String(event.reason) : undefined;
+        this.log(`NetherNet · ReliableDataChannel onclose (services)${detail ? ` : ${detail}` : ''}`);
         this.notifyClosed('NetherNet : data channel fermé', detail);
         rejectOpen(new Error('NetherNet : data channel fermé'));
       };
       reliable.onerror = (event: any) => {
         finish();
-        this.notifyClosed('NetherNet : erreur de data channel', errorDetail(event));
+        const detail = errorDetail(event);
+        this.log(`NetherNet · ReliableDataChannel onerror (services)${detail ? ` : ${detail}` : ''}`);
+        this.notifyClosed('NetherNet : erreur de data channel', detail);
         rejectOpen(new Error('NetherNet : erreur de data channel'));
       };
       let offerSent = false;
@@ -287,7 +328,10 @@ export class NetherNetClient implements NetherNetTransport {
         // Les Realms legacy ne transportent pas les candidats après l'offre :
         // ils sont déjà inclus dans le SDP grâce à l'attente ci-dessous.
         const candidate = event?.candidate?.candidate;
-        if (protocol === 'legacy' || !candidate) return;
+        if (!candidate) return;
+        this.log(`NetherNet · ICE ${candidateType(candidate)} ${preview(candidate, 120)}`);
+        // Les Realms legacy transportent les candidats dans le SDP.
+        if (protocol === 'legacy') return;
         // Un candidat envoyé avant `CONNECTREQUEST` est ignoré par le relais.
         if (!offerSent) queuedCandidates.push(candidate);
         else this.sendServicesSignal(ws, protocol, localId, remoteId, 'CANDIDATEADD', connectionId, candidate);
@@ -302,6 +346,7 @@ export class NetherNetClient implements NetherNetTransport {
       if (protocol === 'legacy') await waitForIce(pc);
       const local = pc.localDescription?.sdp ?? String((offer as any)?.sdp ?? '');
       if (!local) throw new Error('NetherNet : offre SDP absente');
+      this.log(`NetherNet · offre SDP services ${local.length} o (${protocol})`);
       this.sendServicesSignal(
         ws,
         protocol,
@@ -311,6 +356,7 @@ export class NetherNetClient implements NetherNetTransport {
         connectionId,
         attachIdentity(local, options.identity!),
       );
+      this.log(`NetherNet · CONNECTREQUEST envoyé (${queuedCandidates.length} candidat(s) en attente)`);
       offerSent = true;
       for (const candidate of queuedCandidates.splice(0)) {
         this.sendServicesSignal(ws, protocol, localId, remoteId, 'CANDIDATEADD', connectionId, candidate);
@@ -342,6 +388,8 @@ export class NetherNetClient implements NetherNetTransport {
     connectionId: string,
     data: string,
   ): void {
+    const detail = type === 'CONNECTREQUEST' ? `${data.length} o SDP` : preview(data, 120);
+    this.log(`NetherNet · → ${type} ${connectionId} ${detail}`);
     ws.send(encodeServicesSignal(protocol, localId, remoteId, type, connectionId, data, randomUuid(), randomUuid()));
   }
 
@@ -359,6 +407,7 @@ export class NetherNetClient implements NetherNetTransport {
     fail: (error: Error) => void,
   ): void {
     const type = Number(message?.Type);
+    this.log(`NetherNet · legacy ← Type=${message?.Type ?? '?'} From=${message?.From ?? '?'}`);
     if (type === 2) {
       if (String(message.From) !== 'Server') return;
       let credentials = message.Message;
@@ -443,6 +492,7 @@ export class NetherNetClient implements NetherNetTransport {
 
   private deliverLegacyCredentials(credentials: any): void {
     this.legacyCredentials = credentials;
+    this.log(`NetherNet · TURN legacy reçu (${parseTurnServers(credentials).length} serveur(s))`);
     const waiters = this.legacyCredentialWaiters.splice(0);
     for (const waiter of waiters) waiter.resolve(credentials);
   }
@@ -510,8 +560,10 @@ export class NetherNetClient implements NetherNetTransport {
     fail: (error: Error) => void,
   ): void {
     const [type, id, ...rest] = signal.split(' ');
-    if (String(id) !== connectionId) return;
     const data = rest.join(' ');
+    const detail = type === 'CONNECTRESPONSE' ? `${data.length} o SDP` : preview(data, 120);
+    this.log(`NetherNet · ← ${type} ${id ?? '?'} ${detail}`);
+    if (String(id) !== connectionId) return;
     if (type === 'CONNECTERROR') {
       fail(new Error(`NetherNet : le serveur refuse la connexion (code ${data}).`));
       return;
@@ -545,6 +597,7 @@ export class NetherNetClient implements NetherNetTransport {
   /** Handshake immédiat : le relais ferme un canal resté muet. */
   private openChannel(resolve: () => void, reject: (error: Error) => void): void {
     try {
+      this.log('NetherNet · canal fiable ouvert, envoi immédiat de 0xC1');
       this.onOpen();
       this.flush();
       resolve();
@@ -567,6 +620,7 @@ export class NetherNetClient implements NetherNetTransport {
     (pc as any).addEventListener?.('iceconnectionstatechange', check);
     (pc as any).addEventListener?.('connectionstatechange', check);
     (pc as any).addEventListener?.('sctpstatechange', check);
+    (pc as any).sctp?.addEventListener?.('statechange', check);
     this.refreshPeerState();
   }
 
@@ -576,12 +630,24 @@ export class NetherNetClient implements NetherNetTransport {
     this.iceState = String(pc.iceConnectionState ?? this.iceState);
     this.connectionState = String(pc.connectionState ?? this.connectionState);
     this.sctpState = String(pc.sctp?.transport?.state ?? pc.sctp?.state ?? this.sctpState);
+    const snapshot = `ice=${this.iceState}, pc=${this.connectionState}, sctp=${this.sctpState}`;
+    if (snapshot !== this.lastPeerLog) {
+      this.lastPeerLog = snapshot;
+      this.log(`NetherNet · RTCPeerConnection ${snapshot}`);
+    }
   }
 
   private wireChannel(channel: any): void {
     channel.onmessage = (event: { data: unknown }) => {
       try {
-        const message = this.assembler.push(toBytes(event.data));
+        const bytes = toBytes(event.data);
+        this.receivedPackets += 1;
+        if (this.receivedPackets <= 4) {
+          const prefix = hexPrefix(bytes);
+          this.firstReceived.push(prefix);
+          this.log(`NetherNet · ← DataChannel ${prefix}`);
+        }
+        const message = this.assembler.push(bytes);
         if (message) this.onGamePacket(message);
       } catch (error) {
         this.notifyClosed(error instanceof Error ? error.message : 'fragment NetherNet illisible');
@@ -591,7 +657,16 @@ export class NetherNetClient implements NetherNetTransport {
   }
 
   private sendNow(payload: Uint8Array): void {
-    for (const fragment of fragmentMessage(payload)) this.reliable.send(fragment);
+    for (const fragment of fragmentMessage(payload)) {
+      this.sentPackets += 1;
+      if (this.sentPackets <= 4) {
+        const prefix = hexPrefix(fragment);
+        this.firstSent.push(prefix);
+        this.log(`NetherNet · → DataChannel ${prefix}`);
+      }
+      // react-native-webrtc attend un ArrayBuffer, pas un Uint8Array.
+      this.reliable.send(toArrayBuffer(fragment));
+    }
   }
 
   private flush(): void {
@@ -618,15 +693,18 @@ export class NetherNetClient implements NetherNetTransport {
     if (this.notified) return;
     this.notified = true;
     this.refreshPeerState();
-    this.onClose(
-      netherNetCloseReason(reason, {
-        ice: this.iceState,
-        connection: this.connectionState,
-        sctp: this.sctpState,
-        channel: this.reliable?.readyState,
-        detail,
-      }),
+    const fullReason = netherNetCloseReason(reason, {
+      ice: this.iceState,
+      connection: this.connectionState,
+      sctp: this.sctpState,
+      channel: this.reliable?.readyState,
+      detail,
+    });
+    this.log(
+      `NetherNet · premiers paquets → [${this.firstSent.join(' | ') || 'aucun'}] ← [${this.firstReceived.join(' | ') || 'aucun'}]`,
     );
+    this.log(`NetherNet · fermeture : ${fullReason}`);
+    this.onClose(fullReason);
   }
 }
 
@@ -661,11 +739,45 @@ function toBytes(data: unknown): Uint8Array {
   return new Uint8Array(0);
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function hexPrefix(bytes: Uint8Array, limit = 24): string {
+  const head = Array.from(bytes.subarray(0, limit), (byte) => byte.toString(16).padStart(2, '0')).join(' ');
+  return bytes.length > limit ? `${head} … (${bytes.length} o)` : head;
+}
+
+function preview(value: unknown, limit = 180): string {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+function candidateType(candidate: string): string {
+  return candidate.match(/\btyp\s+(\w+)/i)?.[1] ?? 'candidat';
+}
+
+function summarizeMessage(message: any): string {
+  if (message?.method) {
+    const id = message.id !== undefined ? ` id=${message.id}` : '';
+    const params = Array.isArray(message.params) ? ` (${message.params.length})` : '';
+    return `${message.method}${id}${params}`;
+  }
+  if (message?.Type !== undefined) return `Type=${message.Type}`;
+  return preview(JSON.stringify(message));
+}
+
 function parseTurnServers(result: any): { urls: string; username?: string; credential?: string }[] {
-  const servers = Array.isArray(result) ? result : result?.TurnAuthServers ?? result?.turnAuthServers ?? [];
-  if (!Array.isArray(servers)) return [];
+  const rawServers = Array.isArray(result) ? result : result?.TurnAuthServers ?? result?.turnAuthServers;
+  const servers = Array.isArray(rawServers) ? rawServers : rawServers ? [rawServers] : [];
   const iceServers: { urls: string; username?: string; credential?: string }[] = [];
   for (const server of servers) {
+    if (typeof server === 'string') {
+      for (const url of expandTurnUrls(server)) iceServers.push({ urls: url });
+      continue;
+    }
     const rawUrls = server?.Urls ?? server?.urls ?? server?.Url ?? server?.url;
     const urls = Array.isArray(rawUrls) ? rawUrls : rawUrls ? [rawUrls] : [];
     const username = server?.Username ?? server?.username;

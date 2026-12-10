@@ -30,12 +30,16 @@ export interface NetherNetOptions {
   /** Épinglage TOFU pour un serveur HTTP simple. */
   serverKey?: string;
   onServerKey?: (fingerprint: string, origin: string) => boolean | Promise<boolean>;
+  /** Diagnostic de signaling/WebRTC pour les appels directs au transport. */
+  onLog?: (message: string) => void;
   timeoutMs?: number;
 }
 
 export interface NetherNetTransport {
   onGamePacket: (payload: Uint8Array) => void;
   onClose: (reason: string) => void;
+  /** Diagnostic de signaling/WebRTC, affiché dans le journal de session. */
+  onLog?: (message: string) => void;
   /** Appelé dès que le canal fiable est ouvert, avant que `connect` ne rende. */
   onOpen?: () => void;
   connect(options: NetherNetOptions): Promise<NetherNetInfo>;
