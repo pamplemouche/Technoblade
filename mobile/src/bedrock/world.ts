@@ -125,6 +125,18 @@ export class BedrockWorld {
           }
         }
         return;
+      case "correct_player_move_prediction":
+        // `position` est la position serveur au tick corrigé : elle remplace
+        // la prédiction locale, qui repart de là au tick suivant.
+        if (params.prediction_type !== "vehicle") {
+          this.position = copy(params.position);
+          const rotation = params.rotation;
+          if (rotation) {
+            this.pitch = Number(rotation.x ?? this.pitch);
+            this.yaw = Number(rotation.y ?? this.yaw);
+          }
+        }
+        return;
       case "respawn":
         this.position = copy(params.position);
         this.health = 20;

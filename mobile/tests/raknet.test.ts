@@ -237,6 +237,21 @@ describe('datagrammes fiables', () => {
     expect(server.messages()).toEqual(['à renvoyer']);
   });
 
+  it('répond au ConnectedPing 0x00 encapsulé sans le livrer au jeu', async () => {
+    const { server, client } = await connect();
+    const game: Uint8Array[] = [];
+    client.onGamePacket = (payload) => game.push(payload);
+
+    const pingTime = Uint8Array.from([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+    server.send(Uint8Array.from([PACKET.CONNECTED_PING, ...pingTime]));
+
+    await until(() => server.gamePackets.length === 1);
+    const pong = server.gamePackets[0];
+    expect(pong[0]).toBe(PACKET.CONNECTED_PONG);
+    expect(Array.from(pong.subarray(1, 9))).toEqual(Array.from(pingTime));
+    expect(game).toHaveLength(0);
+  });
+
   it('remet dans l’ordre deux paquets arrivés à l’envers', async () => {
     const { server, client } = await connect();
     const received: string[] = [];

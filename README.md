@@ -151,7 +151,10 @@ de l'écran Bedrock montre ses dernières décisions.
 ### HUD en direct
 
 L'onglet **HUD** ne possède pas le client : `BedrockScreen` le publie dans
-`bedrockLive` et le HUD le relit toutes les 250 ms. Il affiche la vie et la faim
+`bedrockLive` et le HUD le relit toutes les 250 ms. La carte **Session Bedrock**
+et le HUD reçoivent aussi chaque `player_auth_input` (20 Hz) par `onMove` : les
+coordonnées et l'orientation avancent au tick près pendant un déplacement, sans
+attendre le prochain rafraîchissement du HUD. Il affiche la vie et la faim
 réelles, les coordonnées, l'orientation, la seed, les joueurs connus (du plus
 proche au plus loin, avec leurs coordonnées et la distance), et un badge
 « joueur en vue » dès qu'un joueur est à moins de 64 blocs et sans mur connu sur la ligne des yeux. Les badges `PvP`,
@@ -165,6 +168,11 @@ réseau de l'application.
 - **Bedrock** (`src/bedrock/agent.ts`) : mêmes décisions, traduites en paquets
   Bedrock modernes — entrées joueur à 20 Hz, `start_break`/`stop_break`,
   `inventory_transaction` (attaque, repas), `player_hotbar`, `respawn`.
+- **Déplacement Bedrock** : la boucle `player_auth_input` (`0x90`) tourne toutes
+  les 50 ms avec un `tick` incrémental, y compris sur une carte encore vide
+  (`Carte : 0 zone(s)`). Un ordre `va au nord` ne dépend donc pas des chunks :
+  le pas local marche à ~0,22 bloc/tick et le serveur corrige avec
+  `move_player`/`correct_player_move_prediction`.
 - Bedrock transmet la faim dans `client_movement_prediction_sync` ; le client la
   range dans `world.food`, l'agent mange quand elle baisse et le HUD l'affiche.
   Si un serveur ne l'envoie pas, la valeur reste à 20 et l'agent garde son
