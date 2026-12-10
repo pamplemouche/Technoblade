@@ -106,6 +106,17 @@ compression annoncée par `0x8F` ne s'applique qu'après sa réception. Une
 fermeture du canal journalise l'état `ice`, `pc`, `sctp` et le motif fourni par
 le pair.
 
+Le journal de session trace désormais les étapes NetherNet (ouverture du
+WebSocket, TURN, `CONNECTREQUEST`/`CONNECTRESPONSE`, candidats ICE, état WebRTC)
+et les identifiants Bedrock utiles (`0xC1`, `0x8F`, login, `start_game`,
+`player_auth_input` une fois, corrections). Une panne cesse donc d'être un
+« canal fermé » sans contexte.
+
+Un `ConnectedPing` RakNet (`0x00`, 9 octets) peut arriver encapsulé dans la
+couche fiable, notamment sur CubeCraft. Il est filtré avant le décodeur `0xFE`
+et reçoit un `ConnectedPong` (`0x03`) avec le `pingTime` renvoyé tel quel ; il
+n'est jamais traité comme une trame de jeu illisible.
+
 `ConnectionRequestAccepted` peut annoncer moins de 20 adresses internes
 (CubeCraft en envoie 10) : le nombre est déduit du reste du paquet. Les trames
 RakNet fragmentées (`0x10`) sont stockées par `splitID`, réassemblées dans
@@ -145,6 +156,10 @@ produisent jamais de charabia.
 - `src/bedrock/movement.ts` : pas de déplacement avec sprint, saut d'un bloc,
   montée/descente des échelles, lianes et échafaudages, chute contrôlée et refus
   des liquides.
+- `src/bedrock/client.ts` : la boucle `player_auth_input` (`0x90`) envoie un
+  paquet toutes les 50 ms, avec un `tick` incrémental, même sans chunk connu.
+  La marche d'ordre est à ~0,22 bloc/tick ; le combat garde le sprint. Chaque
+  tick publie `onMove` pour la carte Session et le HUD.
 - `src/bedrock/structures.ts` : estimation locale des strongholds Bedrock.
 - `src/bedrock/chunkbase.ts` : lien Chunkbase exact
   (`#seed=…&platform=…&x=…&z=…&pois=St`). La seed vient de `start_game`.
