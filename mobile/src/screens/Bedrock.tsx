@@ -278,7 +278,6 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       seed: '',
       journal: [...initialJournal],
       coords: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-      journal: [],
     };
     const publish = () => {
       if (client) {

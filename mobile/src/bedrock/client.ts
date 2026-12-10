@@ -396,13 +396,12 @@ export class BedrockClient {
       this.nether = nether;
       nether.onGamePacket = (payload) => this.handlePayload(payload);
       nether.onLog = (message) => this.onLog(message);
-      nether.onClose = (reason) =>
-        this.fail(new Error(`NetherNet fermé : ${reason.replace(/^NetherNet\s*:\s*/i, '')}`));
       nether.onClose = (reason) => {
         // Le journal doit porter la cause même quand `onError` est le seul
         // chemin visible dans la carte Session.
-        this.onLog(`NetherNet fermé : ${reason}`);
-        this.fail(new Error(`NetherNet fermé : ${reason}`));
+        const detail = reason.replace(/^NetherNet\s*:\s*/i, '');
+        this.onLog(`NetherNet fermé : ${detail}`);
+        this.fail(new Error(`NetherNet fermé : ${detail}`));
       };
       // Le relais Realms ferme un canal qui ne parle pas tout de suite :
       // `0xC1` part dans le même tour que l'ouverture du canal.
