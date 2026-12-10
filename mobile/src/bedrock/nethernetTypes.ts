@@ -39,9 +39,12 @@ export interface NetherNetTransport {
   onGamePacket: (payload: Uint8Array) => void;
   onClose: (reason: string) => void;
   /** Diagnostic de signaling/WebRTC, affiché dans le journal de session. */
+  /** Trace chaque étape WebRTC/signaling dans le journal de session. */
   onLog?: (message: string) => void;
   /** Appelé dès que le canal fiable est ouvert, avant que `connect` ne rende. */
   onOpen?: () => void;
+  /** Le signaling reste ouvert jusque-là ; le transport peut alors le noter. */
+  startGame?: () => void;
   connect(options: NetherNetOptions): Promise<NetherNetInfo>;
   send(payload: Uint8Array): void;
   close(reason?: string): void;

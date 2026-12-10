@@ -13,8 +13,13 @@ import { ecb } from '@noble/ciphers/aes.js';
 export type Stream = (data: Uint8Array) => Uint8Array;
 
 export function aesCtrStream(key: Uint8Array, iv: Uint8Array): Stream {
-  const base = iv.subarray(0, 12);
-  let counter = 2;
+  // L'IV Bedrock fait 16 octets (nonce de 12 + compteur 2). Un IV de 12
+  // octets reste accepté pour les anciens appels : on ajoute le compteur.
+  const base = new Uint8Array(16);
+  base.set(iv.subarray(0, 12), 0);
+  if (iv.length >= 16) base.set(iv.subarray(12, 16), 12);
+  else base.set([0, 0, 0, 2], 12);
+  let counter = ((base[12] << 24) | (base[13] << 16) | (base[14] << 8) | base[15]) >>> 0;
   /** Position dans le flux de clé : il ne se coupe pas entre deux messages. */
   let used = 0;
   let keystream = new Uint8Array(0);

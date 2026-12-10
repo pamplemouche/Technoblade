@@ -19,6 +19,8 @@ import { RAKNET_MAGIC } from './ping';
 import { UdpSocket } from './udp';
 
 export const PACKET = {
+  CONNECTED_PING: 0x00,
+  CONNECTED_PONG: 0x03,
   UNCONNECTED_PING: 0x01,
   UNCONNECTED_PONG: 0x1c,
   OPEN_CONNECTION_REQUEST_1: 0x05,
@@ -600,7 +602,7 @@ export class RakNetClient {
 
     this.connection = { host, port, address: numeric, mtu, serverGuid: reply.serverGuid, security: reply.security };
     this.layer.send(this.newIncoming(accepted.requestTime));
-    this.layer.onPayload = (payload) => this.onGamePacket(payload);
+    this.layer.onPayload = (payload) => this.onLayerPayload(payload);
     return this.connection;
   }
 
@@ -707,6 +709,12 @@ export class RakNetClient {
       if (id === PACKET.OPEN_CONNECTION_REPLY_1) this.receivedReply1Hex = hexDump(bytes);
     }
 
+    // Certains serveurs envoient le ping hors couche fiable : même réponse 0x03.
+    if (id === PACKET.CONNECTED_PING && bytes.length === 9) {
+      this.sendRaw(this.connectedPong(bytes));
+      return;
+    }
+
     // Le serveur annonce la version RakNet qu'il accepte : on la reprend.
     if (id === PACKET.INCOMPATIBLE_PROTOCOL_VERSION && bytes.length >= 2 && this.waiting) {
       this.protocolVersion = bytes[1];
@@ -736,11 +744,26 @@ export class RakNetClient {
   }
 
   private onLayerPayload(payload: Uint8Array): void {
+    // CubeCraft encapsule parfois son `ConnectedPing` (0x00, 9 octets) dans
+    // la couche fiable. Ce n'est pas un lot Bedrock : le passer à `0xFE`
+    // produisait « trame Bedrock invalide (0x0) ». On répond 0x03 et on sort.
+    if (payload.length === 9 && payload[0] === PACKET.CONNECTED_PING) {
+      this.layer?.send(this.connectedPong(payload));
+      return;
+    }
     if (this.payloadWaiter) {
       this.payloadWaiter(payload);
       return;
     }
     this.onGamePacket(payload);
+  }
+
+  private connectedPong(ping: Uint8Array): Uint8Array {
+    const pong = new Uint8Array(17);
+    pong[0] = PACKET.CONNECTED_PONG;
+    pong.set(ping.subarray(1, 9), 1); // renvoie le pingTime tel quel
+    pong.set(new ByteWriter().u64be(BigInt(Date.now())).toBytes(), 9);
+    return pong;
   }
 
   /** Comme `step`, mais pour un paquet encapsulé dans un datagramme fiable. */

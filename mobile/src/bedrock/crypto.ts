@@ -163,11 +163,19 @@ export interface SessionKeys {
   iv: Bytes;
 }
 
-/** `secretKey = sha256(salt || secret partagé)`, IV = 12 premiers octets. */
+/**
+ * `secretKey = sha256(salt || secret partagé)`.
+ *
+ * Le compteur GCM démarre à 2 : l'IV complet est donc
+ * `secretKey[0..12] || 00 00 00 02`, et non les seuls 12 premiers octets.
+ */
 export function deriveSessionKeys(privateKey: Bytes, peerPublicKey: Bytes, salt: Bytes): SessionKeys {
   const secret = sharedSecret(privateKey, peerPublicKey);
   const secretKey = sha256(new Uint8Array([...salt, ...secret]));
-  return { sharedSecret: secret, secretKey, iv: secretKey.subarray(0, 12) };
+  const iv = new Uint8Array(16);
+  iv.set(secretKey.subarray(0, 12), 0);
+  iv.set([0, 0, 0, 2], 12);
+  return { sharedSecret: secret, secretKey, iv };
 }
 
 /**

@@ -27,7 +27,7 @@ import { NetherNetIdentity } from './nethernetIdentity';
 import { probeNetherNet } from './nethernetProbe';
 import { UdpSocket, createUdpSocket } from './udp';
 import { isIpv4Literal, pingBedrockServer } from './ping';
-import { BedrockWorld, WorldEntity, distanceTo } from './world';
+import { BedrockWorld, WorldEntity, distanceTo, toBigInt } from './world';
 import { bareName } from './blocks';
 import { CombatController, CombatStats, CombatTarget } from './combat';
 import { chunkbaseMapUrl as buildChunkbaseMapUrl, chunkbaseStrongholdUrl } from './chunkbase';
@@ -91,6 +91,12 @@ export interface SpawnState {
   worldName: string;
 }
 
+export interface MoveState {
+  position: Vec3;
+  yaw: number;
+  pitch: number;
+}
+
 /** Événements du monde, consommés par l'agent autonome. */
 export type BedrockEvent =
   | { type: 'chat'; text: string }
@@ -106,6 +112,24 @@ export interface BlockAction {
 }
 
 const WALK_INTERVAL_MS = 50;
+/** Paquets utiles au diagnostic NetherNet : le reste noierait le journal. */
+const NETHERNET_TRACE_PACKETS = new Set([
+  'request_network_settings',
+  'network_settings',
+  'login',
+  'server_to_client_handshake',
+  'client_to_server_handshake',
+  'play_status',
+  'resource_packs_info',
+  'resource_pack_stack',
+  'start_game',
+  'set_local_player_as_initialized',
+  'request_chunk_radius',
+  'move_player',
+  'correct_player_move_prediction',
+  'text',
+  'disconnect',
+]);
 /** Durée d'une casse avant `stop_break` : la survie casse plus lentement. */
 const BREAK_MS = 320;
 /** Temps de bande d'un arc / d'une arbalète avant de relâcher la flèche. */
@@ -195,8 +219,11 @@ export class BedrockClient {
   onError: (error: Error) => void = () => undefined;
   onDisconnect: (message: string) => void = () => undefined;
   onSpawn: (spawn: SpawnState) => void = () => undefined;
+  /** Position prédite, publiée à chaque tick pour le HUD et la carte Session. */
+  onMove: (state: MoveState) => void = () => undefined;
   /** Journal brut des paquets reçus (écran de diagnostic de l'app). */
   onPacket: (name: string, params: Record<string, any>) => void = () => undefined;
+  private authInputLogged = false;
 
   /** Le socket est injectable : les tests passent une vraie socket Node. */
   constructor(private readonly socketFactory: () => UdpSocket = createUdpSocket) {}
@@ -204,6 +231,7 @@ export class BedrockClient {
   async connect(options: BedrockClientOptions): Promise<void> {
     this.setStatus('connecting');
     this.handshakeTrace = '';
+    this.authInputLogged = false;
     const requestedTransport = options.transport ?? 'auto';
     let transport: 'auto' | BedrockTransportKind = requestedTransport;
     let socket: UdpSocket | null = null;
@@ -216,19 +244,16 @@ export class BedrockClient {
 
     // Aternos a déplacé tous ses serveurs Bedrock/Geyser sur le port 19132.
     // Un ancien port aléatoire reste dans les listes : on tente le port officiel
-    // avant de déclarer le serveur injoignable.
+    // avant de déclarer le serveur injoignable. Aternos reste un serveur UDP
+    // RakNet : ne jamais le basculer sur NetherNet à cause d'un /v1/join voisin.
     let aternosFallback = false;
-    if (transport === 'auto' && isAternosHost(host) && port !== 19132) {
-      aternosFallback = true;
-      const info = await probeNetherNet(host, 19132, 4_000);
-      if (info) {
+    if (transport === 'auto' && isAternosHost(host)) {
+      if (port !== 19132) {
+        aternosFallback = true;
         port = 19132;
-        secure = info.secure;
-        transport = 'nethernet';
-        protocolVersion = protocolVersion || Number(info.protocol) || 0;
-        version = version || info.version || '';
         this.setStatus('connecting', 'Aternos : port 19132 utilisé.');
       }
+      transport = 'raknet';
     }
 
     // Une adresse IPv4 + protocole connus suffisent pour RakNet : pas de ping
@@ -348,6 +373,12 @@ export class BedrockClient {
     });
 
     const keys = options.keys ?? generateKeyPair();
+    // Un Realm NetherNet attend une URL dans `ClientData.ServerAddress` ;
+    // RakNet attend le couple hôte:port classique.
+    const loginAddress =
+      transport === 'nethernet' && !/^https?:\/\//i.test(host)
+        ? `https://${host}:${port}`
+        : `${host}:${port}`;
     this.loginOptions = {
       profile: options.profile,
       keys,
@@ -355,7 +386,7 @@ export class BedrockClient {
       multiplayerToken: options.identity?.token,
       protocolVersion: this.protocolVersion || this.codec.protocolVersion,
       version: this.version,
-      serverAddress: `${host}:${port}`,
+      serverAddress: loginAddress,
       deviceOS: options.deviceOS,
       language: options.language,
     };
@@ -367,6 +398,12 @@ export class BedrockClient {
       nether.onLog = (message) => this.onLog(message);
       nether.onClose = (reason) =>
         this.fail(new Error(`NetherNet fermé : ${reason.replace(/^NetherNet\s*:\s*/i, '')}`));
+      nether.onClose = (reason) => {
+        // Le journal doit porter la cause même quand `onError` est le seul
+        // chemin visible dans la carte Session.
+        this.onLog(`NetherNet fermé : ${reason}`);
+        this.fail(new Error(`NetherNet fermé : ${reason}`));
+      };
       // Le relais Realms ferme un canal qui ne parle pas tout de suite :
       // `0xC1` part dans le même tour que l'ouverture du canal.
       let handshakeStarted = false;
@@ -466,6 +503,9 @@ export class BedrockClient {
       z: position.z - this.lastSentPosition.z,
     };
     this.lastSentPosition = { x: position.x, y: position.y, z: position.z };
+    this.world.position = { x: position.x, y: position.y, z: position.z };
+    this.world.yaw = yaw;
+    this.world.pitch = pitch;
     this.inputTick += 1n;
 
     const common = {
@@ -492,6 +532,7 @@ export class BedrockClient {
         input_data: ['handled_teleport', 'received_server_data', ...flags],
         block_action: blockActions.length > 0 ? blockActions : undefined,
       });
+      this.notifyMove();
       return;
     }
 
@@ -499,6 +540,15 @@ export class BedrockClient {
     if (blockActions.length > 0) inputFlags.block_action = true;
     for (const flag of flags) inputFlags[flag] = true;
     this.send('player_auth_input', { ...common, input_data: inputFlags, block_action: blockActions });
+    this.notifyMove();
+  }
+
+  private notifyMove(): void {
+    this.onMove({
+      position: { ...this.world.position },
+      yaw: this.world.yaw,
+      pitch: this.world.pitch,
+    });
   }
 
   /** Session utilisable : le login est passé, le monde peut être piloté. */
@@ -1179,9 +1229,11 @@ export class BedrockClient {
     }
 
     const step = planStep(from, target, this.world, {
-      sprint: true,
+      // Marche standard (~0,22 bloc/tick) : CubeCraft valide cette vitesse
+      // dans `player_auth_input`; le sprint est réservé au combat.
+      sprint: false,
       jump: true,
-      hop: true,
+      hop: false,
       now: Date.now(),
       lastHopAt: this.lastHopAt,
     });
@@ -1268,6 +1320,7 @@ export class BedrockClient {
       this.fail(new Error(`paquet illisible : ${message}`));
       return;
     }
+    this.tracePacket('←', decoded.name, packet);
     this.dispatchPacket(decoded);
   }
 
@@ -1275,6 +1328,16 @@ export class BedrockClient {
   protected dispatchPacket(decoded: Packet): void {
     this.onPacket(decoded.name, decoded.params);
     this.world.apply(decoded.name, decoded.params);
+    const corrected =
+      decoded.name === 'correct_player_move_prediction' ||
+      (decoded.name === 'move_player' &&
+        (this.world.selfId === null || toBigInt(decoded.params.runtime_id) === this.world.selfId));
+    if (corrected || decoded.name === 'start_game' || decoded.name === 'respawn') {
+      // La prédiction locale repart de la position serveur : sans cette remise
+      // à zéro, le prochain `delta` envoyé contiendrait le décalage de correction.
+      this.lastSentPosition = { ...this.world.position };
+      this.notifyMove();
+    }
     // Un serveur peut signaler une chute ou une toile alors que l'agent est
     // immobile (poussé, spawn dans un piège) : relancer le tick de réflexes.
     const packetY = this.world.position.y;
@@ -1318,6 +1381,7 @@ export class BedrockClient {
           worldName: String(params.world_name ?? ''),
         };
         this.setStatus('playing');
+        this.nether?.startGame?.();
         this.onSpawn(this.spawn);
         return;
       }
@@ -1355,6 +1419,9 @@ export class BedrockClient {
       return;
     }
     if (status === 'player_spawn') {
+      // Certains serveurs envoient `player_spawn` avant `start_game` : le
+      // signaling a alors terminé son travail, on peut arrêter de le craindre.
+      this.nether?.startGame?.();
       if (this.spawn) this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
       // Sans rayon demandé, la plupart des serveurs n'envoient jamais le terrain.
       this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
@@ -1386,9 +1453,20 @@ export class BedrockClient {
       throw new Error('client Bedrock non démarré');
     }
     const packet = this.codec.encode(name, params);
+    this.tracePacket('→', name, packet);
     const framed = this.framing.encode(packet);
     if (this.transport === 'nethernet') this.nether?.send(framed);
     else this.raknet?.send(framed);
+  }
+
+  /** Trace les paquets qui expliquent une connexion NetherNet, pas le bruit. */
+  private tracePacket(direction: '←' | '→', name: string, packet: Uint8Array): void {
+    if (this.transport !== 'nethernet') return;
+    const tracked = NETHERNET_TRACE_PACKETS.has(name) || (name === 'player_auth_input' && !this.authInputLogged);
+    if (!tracked) return;
+    if (name === 'player_auth_input') this.authInputLogged = true;
+    const id = readPacketId(packet);
+    this.onLog(`NetherNet · ${direction} 0x${id.toString(16).padStart(2, '0')} ${name}`);
   }
 
   private setStatus(status: BedrockStatus, detail?: string): void {

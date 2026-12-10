@@ -30,6 +30,8 @@ interface Session {
   map: string;
   /** Seed du monde reçue dans `start_game`, pour Chunkbase. */
   seed: string;
+  /** Position prédite, rafraîchie à chaque tick de `player_auth_input`. */
+  coords: { x: number; y: number; z: number; yaw: number; pitch: number };
   /** Dernières décisions de l'agent, la plus récente en tête. */
   journal: string[];
 }
@@ -275,8 +277,19 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       map: 'aucune zone reçue',
       seed: '',
       journal: [...initialJournal],
+      coords: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+      journal: [],
     };
     const publish = () => {
+      if (client) {
+        state.coords = {
+          x: client.world.position.x,
+          y: client.world.position.y,
+          z: client.world.position.z,
+          yaw: client.world.yaw,
+          pitch: client.world.pitch,
+        };
+      }
       const stats = client?.mapStats;
       if (stats) {
         state.map = `${stats.chunks} zone(s) · ${stats.blocks} bloc(s) annoncés`;
@@ -318,6 +331,12 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       // L'agent attend le spawn : sa position avant `start_game` est fictive.
       startAgent();
     };
+    client.onMove = ({ position, yaw, pitch }) => {
+      state.coords = { x: position.x, y: position.y, z: position.z, yaw, pitch };
+      publish();
+      // Le HUD écoute `bedrockLive` : il voit le déplacement au tick près.
+      bedrockLive.notify();
+    };
     client.onChat = (message: string) => {
       state.messages = [...state.messages.slice(-60), message];
       publish();
@@ -334,6 +353,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'error';
       state.detail = failure.message;
+      state.journal = [`erreur · ${failure.message}`, ...state.journal].slice(0, 12);
       if (origin === 'server') setServerError(failure.message);
       publish();
     };
@@ -343,6 +363,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'closed';
       state.detail = message;
+      state.journal = [`fermeture · ${message}`, ...state.journal].slice(0, 12);
       if (origin === 'server') setServerError(message);
       publish();
     };
@@ -597,7 +618,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           Connexion directe à une adresse hôte:port : LAN, serveur dédié ou monde hors ligne.
           Le transport est détecté automatiquement : RakNet (UDP) ou NetherNet (WebRTC,
           Bedrock 26.60+). NetherNet demande un compte Microsoft pour signer l’identité.
-          Sur Aternos, utilisez le port 19132 et démarrez le serveur avant de vous connecter.
+          Sur Aternos, le port 19132 est forcé en RakNet : démarrez le serveur avant de vous connecter.
         </Body>
         <View style={styles.serverRow}>
           <Field label="Adresse du serveur" value={serverDraft} onChangeText={setServerDraft} placeholder="192.168.1.20:19132 ou mon-serveur.aternos.me:19132" />
@@ -621,7 +642,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
               {session.transport ? `${session.transport === 'raknet' ? 'RakNet' : 'NetherNet'} · ` : ''}
               {session.version ? `${session.version} · ` : ''}
               {session.spawn
-                ? `en jeu (${session.spawn.gamemode}) à ${session.spawn.position.x.toFixed(1)} / ${session.spawn.position.y.toFixed(1)} / ${session.spawn.position.z.toFixed(1)}`
+                ? `en jeu (${session.spawn.gamemode}) · x ${session.coords.x.toFixed(1)} y ${session.coords.y.toFixed(1)} z ${session.coords.z.toFixed(1)} · yaw ${session.coords.yaw.toFixed(1)}°`
                 : 'hors du monde'}
             </Text>
             {session.detail ? <Text style={styles.probeHint}>{session.detail}</Text> : null}
