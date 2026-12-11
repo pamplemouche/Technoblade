@@ -245,7 +245,9 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         return;
       }
       const endpoint = parseEndpoint(join.address ?? '');
-      const identity = await identityFor(fresh);
+      // Identité complète même en DEFAULT : le login moderne (>= 800) exige le
+      // jeton multiplayer, et un repli NetherNet reste possible si RakNet échoue.
+      const identity = await identityFor(fresh, true);
       await openSession(
         endpoint.host,
         endpoint.port,

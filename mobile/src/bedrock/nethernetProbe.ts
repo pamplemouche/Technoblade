@@ -30,10 +30,13 @@ async function probeOne(host: string, port: number, secure: boolean, timeoutMs: 
     });
     if (!response.ok) return null;
     const text = await response.text();
-    if (!text) return { secure };
+    if (!text) return null; // un 200 vide peut venir de n'importe quel serveur web
     try {
       const body = JSON.parse(text) as NetherNetInfo;
-      return body && typeof body === 'object' ? { ...body, secure } : null;
+      if (!body || typeof body !== 'object') return null;
+      const plausible =
+        typeof body.protocol === 'number' || typeof body.version === 'string' || typeof body.name === 'string';
+      return plausible ? { ...body, secure } : null;
     } catch {
       return null;
     }

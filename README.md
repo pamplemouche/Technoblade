@@ -102,6 +102,15 @@ utilise le port 19132. NetherNet exige le jeton
 multiplayer des services Minecraft et une assertion SDP `a=identity` ; la
 réponse du serveur est vérifiée avant la connexion WebRTC. Un serveur
 **hors ligne** (`online-mode=false`) reste joignable en RakNet sans compte.
+**Java Edition** : versions 1.20.4 à 26.3 (protocoles 765 à 777), dernière
+version par défaut. Le mode **en ligne** (onglet Partie) rejoint les serveurs
+`online-mode=true` avec le compte Microsoft connecté et son profil Java
+officiel : XSTS audience `api.minecraftservices.com`, `login_with_xbox`,
+annonce de session à `sessionserver.mojang.com`, puis flux AES-128 CFB8.
+Le mode hors ligne reste pour les serveurs `online-mode=false`. La 26.4
+(protocole 778) n'est pas encore incluse : son login remplace RSA par X25519
+et demande une implémentation dédiée plutôt qu'un simple nouveau profil.
+
 Sur iOS, le socket est lié en IPv4 et le handshake RakNet retente à MTU 1200 si
 le premier datagramme à 1400 est perdu ; la session affiche les IDs `0x05` à `0x08`.
 Le `0x07` reprend le MTU du `0x06`, n'envoie le cookie de sécurité que si le

@@ -9,7 +9,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getMind } from "../brain";
 import { voiceLine } from "../brain/voice";
 import { AgentLogEntry, BotAgent } from "../mc/agent";
-import { JavaClient, Vec3 } from "../mc/client";
+import { JavaAuth, JavaClient, Vec3 } from "../mc/client";
+import { MicrosoftAuth } from "../auth/microsoft";
+import { accountStore } from "./account";
 import { SUPPORTED_VERSIONS, profileForVersion } from "../mc/protocol";
 import { startBackgroundSession, stopBackgroundSession } from "./background";
 import { openTcpTransport } from "./tcpTransport";
@@ -22,6 +24,8 @@ export interface InstanceConfig {
   port: number;
   username: string;
   version: string;
+  /** true : compte Microsoft + profil Java officiel (serveurs online-mode=true). */
+  online: boolean;
   /** Garder la session vivante quand l'application passe en arrière-plan. */
   background: boolean;
 }
@@ -45,7 +49,8 @@ export const DEFAULT_CONFIG: Omit<InstanceConfig, "id"> = {
   host: "192.168.1.10",
   port: 25565,
   username: "TechnoBlade",
-  version: SUPPORTED_VERSIONS[1],
+  version: SUPPORTED_VERSIONS[0],
+  online: false,
   background: true
 };
 
@@ -104,6 +109,7 @@ export class LocalSession {
   private health = 20;
   private food = 20;
   private position: Vec3 | null = null;
+  private generation = 0;
 
   constructor(config: InstanceConfig, journal: AgentLogEntry[] = []) {
     this.config = config;
@@ -156,16 +162,44 @@ export class LocalSession {
   /** Démarre le bot sur la machine de l'appareil (et nulle part ailleurs). */
   async start(): Promise<void> {
     if (this.state === "connecting" || this.state === "playing") return;
+    const generation = ++this.generation;
     this.state = "connecting";
     this.message = null;
     this.append({ at: Date.now(), kind: "info", text: `Connexion à ${this.config.host}:${this.config.port}` });
     this.publish();
 
+    let auth: JavaAuth | undefined;
+    if (this.config.online) {
+      try {
+        const microsoft = new MicrosoftAuth();
+        const account = await accountStore.fresh();
+        const profile = await microsoft.javaProfile(account);
+        auth = {
+          username: profile.name,
+          uuid: profile.id,
+          joinSession: (hash) => microsoft.joinJavaSession(profile, hash)
+        };
+        this.append({
+          at: Date.now(),
+          kind: "info",
+          text: `Mode en ligne : profil Java officiel ${profile.name}`
+        });
+      } catch (error) {
+        this.state = "failed";
+        this.message = error instanceof Error ? error.message : String(error);
+        this.append({ at: Date.now(), kind: "error", text: this.message });
+        this.publish();
+        return;
+      }
+      if (generation !== this.generation) return;
+    }
+
     const client = new JavaClient({
       host: this.config.host,
       port: this.config.port,
       username: this.config.username,
-      profile: profileForVersion(this.config.version)
+      profile: profileForVersion(this.config.version),
+      auth
     });
     this.client = client;
 
@@ -179,6 +213,14 @@ export class LocalSession {
         this.publish();
       } else if (event.type === "error") {
         this.append({ at: Date.now(), kind: "error", text: event.message });
+        if (this.state === "playing") {
+          // Erreur en pleine partie : l'état doit le dire, l'agent s'arrête.
+          this.agent?.stop();
+          this.agent = null;
+          this.state = "failed";
+          this.message = event.message;
+          this.publish();
+        }
       }
     });
 
@@ -186,6 +228,7 @@ export class LocalSession {
       const transport = await openTcpTransport({ host: this.config.host, port: this.config.port });
       await client.connect(transport);
     } catch (error) {
+      if (generation !== this.generation) return;
       this.state = "failed";
       this.message = error instanceof Error ? error.message : String(error);
       this.append({ at: Date.now(), kind: "error", text: this.message });
@@ -214,6 +257,7 @@ export class LocalSession {
   }
 
   async stop(): Promise<void> {
+    this.generation += 1;
     this.agent?.stop();
     this.agent = null;
     this.client?.disconnect();

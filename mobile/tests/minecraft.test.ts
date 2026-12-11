@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getMind } from "../src/brain";
 import { BotAgent } from "../src/mc/agent";
 import { JavaClient } from "../src/mc/client";
+import { V1_21_1 } from "../src/mc/protocol";
 import { openNodeTransport } from "./helpers/nodeTransport";
 
 const SERVER = resolve(__dirname, "fixtures/fake_minecraft_server.py");
@@ -68,7 +69,7 @@ describe("client Minecraft embarqué", () => {
     const port = 25611;
     await startServer(port, 10);
 
-    const client = new JavaClient({ host: "127.0.0.1", port, username: "TechnoMobile" });
+    const client = new JavaClient({ host: "127.0.0.1", port, username: "TechnoMobile", profile: V1_21_1 });
     const phases: string[] = [];
     client.onEvent((event) => {
       if (event.type === "phase") phases.push(event.phase);
@@ -96,7 +97,7 @@ describe("client Minecraft embarqué", () => {
     const port = 25612;
     await startServer(port, 12);
 
-    const client = new JavaClient({ host: "127.0.0.1", port, username: "TechnoMobile" });
+    const client = new JavaClient({ host: "127.0.0.1", port, username: "TechnoMobile", profile: V1_21_1 });
     const journal: string[] = [];
     const agent = new BotAgent({
       client,

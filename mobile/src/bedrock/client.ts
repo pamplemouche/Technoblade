@@ -227,6 +227,10 @@ export class BedrockClient {
   private framing: BedrockFraming | null = null;
   private cipher: Cipher | null = null;
   private loginOptions: LoginOptions | null = null;
+  private loginTimer: ReturnType<typeof setTimeout> | null = null;
+  private settingsReceived = false;
+  private handshakeReceived = false;
+  private spawnBeforeStartGame = false;
   private inputTick = 0n;
   private readonly listeners = new Set<(event: BedrockEvent) => void>();
   private walkTimer: ReturnType<typeof setInterval> | null = null;
@@ -283,6 +287,9 @@ export class BedrockClient {
 
   async connect(options: BedrockClientOptions): Promise<void> {
     this.setStatus('connecting');
+    this.settingsReceived = false;
+    this.handshakeReceived = false;
+    this.spawnBeforeStartGame = false;
     this.handshakeTrace = '';
     this.authInputLogged = false;
     const requestedTransport = options.transport ?? 'auto';
@@ -300,6 +307,7 @@ export class BedrockClient {
     // avant de déclarer le serveur injoignable. Aternos reste un serveur UDP
     // RakNet : ne jamais le basculer sur NetherNet à cause d'un /v1/join voisin.
     let aternosFallback = false;
+    const originalPort = port;
     if (transport === 'auto' && isAternosHost(host)) {
       if (port !== 19132) {
         aternosFallback = true;
@@ -332,9 +340,28 @@ export class BedrockClient {
         }
         transport = 'raknet';
       } catch (error) {
-        socket.close();
-        socket = null;
-        if (transport === 'raknet') throw error;
+        if (aternosFallback && port === 19132 && originalPort !== 19132) {
+          // 19132 muet : l'ancien port annoncé mérite un essai avant d'abandonner.
+          try {
+            const info = await pingBedrockServer(socket, host, originalPort, { timeoutMs: 3_000 });
+            port = originalPort;
+            if (!address || !isIpv4Literal(address)) address = info.remoteAddress;
+            protocolVersion = protocolVersion || info.protocolVersion;
+            version = version || info.version;
+            transport = 'raknet';
+          } catch {
+            socket.close();
+            socket = null;
+            throw new Error(
+              `Aucune réponse Aternos de ${host} : ni sur 19132, ni sur l'ancien port ${originalPort}. ` +
+                'Démarrez le serveur dans le panel Aternos (il s’arrête quand il est vide) et vérifiez l’adresse xxx.aternos.me.',
+            );
+          }
+        } else {
+          socket.close();
+          socket = null;
+          if (transport === 'raknet') throw error;
+        }
       }
     }
 
@@ -396,7 +423,7 @@ export class BedrockClient {
         const handshakeTimeout =
           error instanceof RakNetTimeoutError &&
           (error.packetId === PACKET.OPEN_CONNECTION_REPLY_1 || error.packetId === PACKET.OPEN_CONNECTION_REPLY_2);
-        if (requestedTransport !== 'auto' || !handshakeTimeout) throw error;
+        if (requestedTransport !== 'auto' || !handshakeTimeout || isAternosHost(host)) throw error;
         if (!options.identity?.token) {
           throw new Error(`${error.message} Bedrock 26.70+ exige NetherNet : connectez un compte Microsoft.`);
         }
@@ -482,6 +509,12 @@ export class BedrockClient {
   }
 
   private startHandshake(): void {
+    if (this.loginTimer) clearTimeout(this.loginTimer);
+    this.loginTimer = setTimeout(() => {
+      if (this.status !== 'playing' && this.status !== 'closed' && this.status !== 'error') {
+        this.fail(new Error(`login Bedrock sans réponse après 30 s (état « ${this.status} ») : serveur muet ou version incompatible`));
+      }
+    }, 30_000);
     // `request_network_settings` n'existe qu'à partir de 1.19.20 (554).
     // 2b2tPE annonce 419 : lui envoyer ce paquet le laisserait sans réponse.
     if (this.protocolVersion >= 554) {
@@ -1317,6 +1350,8 @@ export class BedrockClient {
 
   close(reason = 'fermeture locale'): void {
     if (this.status === 'closed') return;
+    if (this.loginTimer) clearTimeout(this.loginTimer);
+    this.loginTimer = null;
     this.combat?.stop();
     this.combat = null;
     this.shieldRaised = false;
@@ -1400,12 +1435,16 @@ export class BedrockClient {
 
     switch (decoded.name) {
       case 'network_settings': {
+        if (this.settingsReceived) return; // doublon : ne pas renvoyer un second login
+        this.settingsReceived = true;
         const params = decoded.params;
         this.framing!.setCompression(params.compression_threshold ?? 512, params.compression_algorithm ?? 'deflate');
         this.sendLogin();
         return;
       }
       case 'server_to_client_handshake': {
+        if (this.handshakeReceived) return; // un second handshake casserait les compteurs de chiffrement
+        this.handshakeReceived = true;
         const handshake = acceptServerHandshake(decoded.params.token, this.loginOptions!.keys);
         this.cipher = createCipher(handshake.secretKey, handshake.iv);
         this.framing!.enableEncryption(handshake.secretKey, handshake.iv, this.cipher);
@@ -1434,6 +1473,12 @@ export class BedrockClient {
           worldName: String(params.world_name ?? ''),
         };
         this.setStatus('playing');
+        if (this.loginTimer) clearTimeout(this.loginTimer);
+        this.loginTimer = null;
+        if (this.spawnBeforeStartGame) {
+          this.spawnBeforeStartGame = false;
+          this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
+        }
         this.nether?.startGame?.();
         this.onSpawn(this.spawn);
         return;
@@ -1477,6 +1522,7 @@ export class BedrockClient {
       // Le signaling reste critique jusqu'à StartGame (0x0B) : `player_spawn`
       // peut arriver avant `start_game` et ne doit pas fermer cette fenêtre.
       if (this.spawn) this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
+      else this.spawnBeforeStartGame = true; // envoyé dès que start_game donne l'entité
       // Sans rayon demandé, la plupart des serveurs n'envoient jamais le terrain.
       this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
       return;
@@ -1531,6 +1577,16 @@ export class BedrockClient {
   private fail(error: Error): void {
     if (this.status === 'error' || this.status === 'closed') return;
     this.setStatus('error', error.message);
+    if (this.loginTimer) clearTimeout(this.loginTimer);
+    this.loginTimer = null;
+    // Fermer réellement : sinon la session fantôme continue de recevoir et
+    // la couche fiable renvoie ses datagrammes indéfiniment.
+    try {
+      this.raknet?.close(error.message);
+      this.nether?.close(error.message);
+    } finally {
+      this.socket?.close();
+    }
     this.onError(error);
     this.emit({ type: 'error', message: error.message });
   }

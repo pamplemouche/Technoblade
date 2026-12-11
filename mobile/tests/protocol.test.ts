@@ -88,9 +88,9 @@ describe("composants de chat", () => {
 });
 
 describe("profils de version", () => {
-  it("retombe sur 1.21.1 par défaut", () => {
+  it("retombe sur la dernière version par défaut", () => {
     expect(profileForVersion("1.21.1")).toBe(V1_21_1);
-    expect(profileForVersion("0.0").protocolVersion).toBe(767);
+    expect(profileForVersion("0.0").protocolVersion).toBe(777);
     expect(V1_21_1.play.blockDig).toBe(0x24);
   });
 });
