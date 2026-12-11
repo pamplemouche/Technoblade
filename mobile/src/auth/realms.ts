@@ -40,16 +40,13 @@ export class RealmsError extends Error {
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-const REALMS_WAKE_STATUS = 'Réveil du Realm en cours...';
-const REALMS_JOIN_ATTEMPTS = 15;
-const REALMS_JOIN_TIMEOUT_MS = 60_000;
-const REALMS_JOIN_DELAY_MS = 3_500;
-const REALMS_RETRY_MAX_DELAY_MS = 10_000;
+const REALMS_JOIN_ATTEMPTS = 12;
+const REALMS_JOIN_DELAY_MS = 5_000;
 
 export interface RealmsJoinOptions {
   /** Affiche l'attente dans l'écran Realms au lieu d'échouer au premier 503. */
   onStatus?: (message: string) => void;
-  /** Diagnostic de la réponse `/worlds/{id}/join`, affiché dans le journal. */
+  /** Journal live de la session Bedrock : réveil et réponse `/join`. */
   onLog?: (message: string) => void;
   maxAttempts?: number;
   timeoutMs?: number;
@@ -77,14 +74,15 @@ function retryAfterMs(response: Response, fallback: number, now: () => number): 
   const raw = response.headers?.get?.('retry-after');
   if (!raw) return fallback;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(seconds * 1_000, REALMS_RETRY_MAX_DELAY_MS);
-  }
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
   const date = Date.parse(raw);
-  if (Number.isFinite(date)) {
-    return Math.min(Math.max(date - now(), 0), REALMS_RETRY_MAX_DELAY_MS);
-  }
+  if (Number.isFinite(date)) return Math.max(date - now(), 0);
   return fallback;
+}
+
+function wakeMessage(status: number, delayMs: number): string {
+  const seconds = Math.max(0, Math.ceil(delayMs / 1_000));
+  return `Réveil du Realm (${status}), nouvelle tentative dans ${seconds}s...`;
 }
 
 function hasJoinPayload(body: {
@@ -156,14 +154,15 @@ export class RealmsClient {
     });
   }
 
-  /** Un Realm n'accepte des joueurs qu'en état OPEN. */
+  /** Un Realm CLOSED est endormi : `/join` le réveille, il reste donc joignable. */
   static isJoinable(realm: Realm): boolean {
-    return realm.state === 'OPEN';
+    const state = String(realm.state).toUpperCase();
+    return state === 'OPEN' || state === 'CLOSED';
   }
 
   /**
-   * Adresse `hôte:port` du Realm Bedrock. L'API refuse quand le Realm est fermé :
-   * on affiche l'erreur plutôt que d'inventer une adresse.
+   * Adresse `hôte:port` du Realm Bedrock. Un Realm CLOSED est endormi : `join`
+   * interroge `/join` jusqu'à son réveil avant de renvoyer l'adresse.
    */
   async joinAddress(account: Account, realm: Realm, options: RealmsJoinOptions = {}): Promise<string> {
     const join = await this.join(account, realm, options);
@@ -181,21 +180,28 @@ export class RealmsClient {
    * Décrit la connexion d'un Realm : RakNet (DEFAULT) ou NetherNet.
    *
    * Un Realm endormi répond `503` (ou `200` avec un corps vide) pendant que
-   * l'instance se réveille. On interroge `/join` jusqu'à 60 s au lieu de
-   * remonter immédiatement « Failed to get realm link ».
+   * l'instance se réveille. On interroge `/join` jusqu'à 12 fois, en respectant
+   * `Retry-After` (5 s par défaut), au lieu de remonter immédiatement
+   * « Failed to get realm link ».
    */
   async join(account: Account, realm: Realm, options: RealmsJoinOptions = {}): Promise<RealmsJoin> {
     if (!RealmsClient.isJoinable(realm)) {
-      throw new RealmsError('address', `Realm « ${realm.name} » fermé (état ${realm.state}).`);
+      throw new RealmsError('address', `Realm « ${realm.name} » indisponible (état ${realm.state}).`);
     }
 
     const attempts = Math.max(1, options.maxAttempts ?? REALMS_JOIN_ATTEMPTS);
-    const timeoutMs = Math.max(0, options.timeoutMs ?? REALMS_JOIN_TIMEOUT_MS);
+    const timeoutMs = options.timeoutMs === undefined ? Number.POSITIVE_INFINITY : Math.max(0, options.timeoutMs);
     const retryDelay = Math.max(0, options.retryDelayMs ?? REALMS_JOIN_DELAY_MS);
     const sleep = options.sleep ?? defaultSleep;
     const now = options.now ?? Date.now;
     const startedAt = now();
     let lastDetail = '';
+
+    const wake = (status: number, delayMs: number) => {
+      const message = wakeMessage(status, delayMs);
+      options.onLog?.(message);
+      options.onStatus?.(message);
+    };
 
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       if (attempt > 1 && now() - startedAt >= timeoutMs) break;
@@ -212,8 +218,9 @@ export class RealmsClient {
       if (response.status === 503) {
         lastDetail = text.slice(0, 160);
         if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
-        options.onStatus?.(REALMS_WAKE_STATUS);
-        await sleep(retryAfterMs(response, retryDelay, now));
+        const delayMs = retryAfterMs(response, retryDelay, now);
+        wake(response.status, delayMs);
+        await sleep(delayMs);
         continue;
       }
 
@@ -243,7 +250,7 @@ export class RealmsClient {
       if (!hasJoinPayload(body)) {
         lastDetail = 'réponse de jointure vide';
         if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
-        options.onStatus?.(REALMS_WAKE_STATUS);
+        wake(response.status, retryDelay);
         await sleep(retryDelay);
         continue;
       }
@@ -274,9 +281,10 @@ export class RealmsClient {
       return { protocol: 'DEFAULT', address: body.port ? `${body.host}:${body.port}` : body.host! };
     }
 
+    const window = Number.isFinite(timeoutMs) ? `après ${Math.round(timeoutMs / 1_000)} s` : `après ${attempts} tentatives`;
     throw new RealmsError(
       'address',
-      `Le Realm « ${realm.name} » ne s’est pas réveillé après ${Math.round(timeoutMs / 1_000)} s.` +
+      `Le Realm « ${realm.name} » ne s’est pas réveillé ${window}.` +
         `${lastDetail ? ` Dernière réponse : ${lastDetail}` : ''}`,
     );
   }
