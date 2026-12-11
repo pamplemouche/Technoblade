@@ -259,6 +259,14 @@ describe('serveurs ICE du signaling NetherNet', () => {
     });
   });
 
+  it('garde l’URL TURN sans transport en premier', () => {
+    expect(expandTurnUrls('turn:relay.example.net:3478')).toEqual([
+      'turn:relay.example.net:3478',
+      'turn:relay.example.net:3478?transport=tcp',
+      'turns:relay.example.net:5349?transport=tcp',
+    ]);
+  });
+
   it('garde l’URL TCP annoncée par le signaling en premier', () => {
     expect(expandTurnUrls('turn:relay.example.net:3478?transport=tcp')).toEqual([
       'turn:relay.example.net:3478?transport=tcp',
