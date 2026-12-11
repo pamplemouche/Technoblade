@@ -186,13 +186,42 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     setSessionError(null);
     setJoining(realm.id);
     const joinLogs: string[] = [];
+    // Le Realm peut être endormi : on affiche son réveil dans la session avant
+    // même de créer le client NetherNet.
+    setSession({
+      realm: realm.name,
+      status: 'connecting',
+      detail: `Réveil du Realm « ${realm.name} »…`,
+      version: '',
+      transport: '',
+      spawn: null,
+      messages: [],
+      autonomy: false,
+      map: 'aucune zone reçue',
+      seed: '',
+      journal: [],
+      coords: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    });
+    const reportJoinLog = (line: string) => {
+      joinLogs.push(line);
+      setSession((current) =>
+        current && current.realm === realm.name
+          ? { ...current, journal: [line, ...current.journal].slice(0, 12) }
+          : current,
+      );
+    };
     try {
       const fresh = await accountStore.fresh();
       const join = await realms.join(fresh, realm, {
         onStatus: setRealmStatus,
-        onLog: (line) => joinLogs.push(line),
+        onLog: reportJoinLog,
       });
       setRealmStatus(null);
+      setSession((current) =>
+        current && current.realm === realm.name
+          ? { ...current, detail: 'Realm prêt, connexion en cours…' }
+          : current,
+      );
       if (join.protocol !== 'DEFAULT') {
         if (!join.networkId) throw new RealmsError('address', 'Realm NetherNet sans identifiant de pair.');
         const identity = await identityFor(fresh, true, join.signalProtocol === 'legacy');
@@ -228,12 +257,22 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         joinLogs,
       );
     } catch (failure) {
-      setRealmError(
+      const message =
         failure instanceof RealmsError || failure instanceof AuthError
           ? failure.message
           : failure instanceof Error
             ? failure.message
-            : 'Realm injoignable',
+            : 'Realm injoignable';
+      setRealmError(message);
+      setSession((current) =>
+        current && current.realm === realm.name
+          ? {
+              ...current,
+              status: 'error',
+              detail: message,
+              journal: [`erreur · ${message}`, ...current.journal].slice(0, 12),
+            }
+          : current,
       );
     } finally {
       setJoining(null);

@@ -34,10 +34,12 @@ la seed dans le navigateur.
    services Minecraft + TURN). `NETHERNET` (legacy) utilise
    `/ws/v1.0/signaling/{id}`, des messages JSON plats et une offre sans trickle ;
    son jeton doit porter `mc-signaling-usewebsockets`. L'API Realms attend
-   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`. Si le Realm dort, `/join`
-   répond `503` (ou un corps vide) pendant que l'instance démarre : l'app
-   réessaie jusqu'à 60 s en respectant `Retry-After` et affiche
-   **Réveil du Realm en cours...** au lieu d'échouer immédiatement.
+   `XBL3.0 x=<user-hash>;<XSTS>`, pas un `Bearer`. Si le Realm dort (`CLOSED`),
+   `/join` répond `503` (ou un corps vide) pendant que l'instance démarre :
+   l'app réessaie jusqu'à 12 fois, avec `Retry-After` (5 s par défaut), et
+   journalise en direct dans **Session Bedrock**
+   `Réveil du Realm (503), nouvelle tentative dans Xs...` au lieu d'échouer
+   immédiatement.
 
 Sur le web, la session Bedrock ne peut pas ouvrir de socket UDP ni le module
 WebRTC natif : utilisez l'app iOS ou Android.

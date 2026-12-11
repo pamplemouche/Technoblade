@@ -427,6 +427,7 @@ describe('RealmsClient — Realms Bedrock', () => {
     });
     const client = new RealmsClient({ baseUrl: `${base}/realms` });
     const statuses: string[] = [];
+    const logs: string[] = [];
     const delays: number[] = [];
 
     const join = await client.join(
@@ -434,6 +435,7 @@ describe('RealmsClient — Realms Bedrock', () => {
       { id: '1234', name: 'Ferme du Blade', state: 'OPEN', playerCount: 0, maxPlayers: 10 },
       {
         onStatus: (status) => statuses.push(status),
+        onLog: (line) => logs.push(line),
         sleep: async (ms) => {
           delays.push(ms);
         },
@@ -444,10 +446,60 @@ describe('RealmsClient — Realms Bedrock', () => {
     expect(join).toEqual({ protocol: 'DEFAULT', address: '51.79.1.2:19132' });
     expect(attempts).toBe(3);
     expect(calls).toHaveLength(3);
-    expect(statuses).toEqual(['Réveil du Realm en cours...', 'Réveil du Realm en cours...']);
+    expect(statuses).toEqual([
+      'Réveil du Realm (503), nouvelle tentative dans 0s...',
+      'Réveil du Realm (503), nouvelle tentative dans 1s...',
+    ]);
+    expect(logs).toEqual([
+      'Réveil du Realm (503), nouvelle tentative dans 0s...',
+      'Réveil du Realm (503), nouvelle tentative dans 1s...',
+      'Realms · join 1234 : address=51.79.1.2:19132 networkProtocol=DEFAULT',
+    ]);
     expect(delays).toEqual([0, 1]);
     expect(calls[0].headers['accept-language']).toContain('fr-FR');
     expect(calls[0].headers['client-version']).toBe('1.26.60');
+  });
+
+  it('utilise 5 s par défaut quand Retry-After est absent', async () => {
+    let attempts = 0;
+    const { base } = await serve((call) => {
+      if (call.path !== '/realms/worlds/1234/join') return undefined;
+      attempts += 1;
+      return attempts === 1
+        ? { status: 503, body: { errorMsg: 'starting' } }
+        : { status: 200, body: { address: '51.79.1.2:19132' } };
+    });
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const delays: number[] = [];
+    const logs: string[] = [];
+
+    await client.join(
+      ACCOUNT,
+      { id: '1234', name: 'Ferme du Blade', state: 'CLOSED', playerCount: 0, maxPlayers: 10 },
+      {
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+        onLog: (line) => logs.push(line),
+      },
+    );
+
+    expect(delays).toEqual([5_000]);
+    expect(logs[0]).toBe('Réveil du Realm (503), nouvelle tentative dans 5s...');
+  });
+
+  it('réessaie au plus 12 fois par défaut', async () => {
+    const { base, calls } = await serve(() => ({ status: 503, body: { errorMsg: 'starting' } }));
+    const client = new RealmsClient({ baseUrl: `${base}/realms` });
+
+    await expect(
+      client.join(
+        ACCOUNT,
+        { id: '1234', name: 'Ferme du Blade', state: 'CLOSED', playerCount: 0, maxPlayers: 10 },
+        { sleep: async () => undefined, retryDelayMs: 0 },
+      ),
+    ).rejects.toThrow(/12 tentatives/);
+    expect(calls).toHaveLength(12);
   });
 
   it('ignore une adresse de liste potentiellement périmée et interroge /join', async () => {
@@ -487,7 +539,7 @@ describe('RealmsClient — Realms Bedrock', () => {
 
     expect(join.address).toBe('51.79.1.2:19132');
     expect(attempts).toBe(2);
-    expect(statuses).toEqual(['Réveil du Realm en cours...']);
+    expect(statuses).toEqual(['Réveil du Realm (200), nouvelle tentative dans 0s...']);
   });
 
   it('abandonne proprement après la fenêtre de réveil', async () => {
@@ -583,14 +635,23 @@ describe('RealmsClient — Realms Bedrock', () => {
     await expect(client.joinAddress(ACCOUNT, realm)).rejects.toThrow(/NETHERNET/);
   });
 
-  it('refuse de demander l’adresse d’un Realm fermé', async () => {
-    const { base, calls } = await serve(() => undefined);
+  it('réveille un Realm CLOSED au lieu de le refuser', async () => {
+    let attempts = 0;
+    const { base, calls } = await serve((call) => {
+      if (call.path !== '/realms/worlds/5678/join') return undefined;
+      attempts += 1;
+      return attempts === 1
+        ? { status: 503, body: { errorMsg: 'starting' }, headers: { 'retry-after': '0' } }
+        : { status: 200, body: { address: '51.79.1.2:19132' } };
+    });
     const client = new RealmsClient({ baseUrl: `${base}/realms` });
+    const realm = { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10 };
 
+    expect(RealmsClient.isJoinable(realm)).toBe(true);
     await expect(
-      client.joinAddress(ACCOUNT, { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10 }),
-    ).rejects.toBeInstanceOf(RealmsError);
-    expect(calls).toHaveLength(0);
+      client.joinAddress(ACCOUNT, realm, { sleep: async () => undefined }),
+    ).resolves.toBe('51.79.1.2:19132');
+    expect(calls).toHaveLength(2);
   });
 
   it('signale un jeton refusé (401)', async () => {
