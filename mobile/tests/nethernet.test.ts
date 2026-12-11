@@ -207,8 +207,8 @@ describe('serveurs ICE du signaling NetherNet', () => {
       ],
     });
 
-    expect(servers).toContainEqual({
-      urls: 'turn:relay.example.net:3478?transport=udp',
+    expect(servers[0]).toEqual({
+      urls: 'turn:relay.example.net:3478',
       username: 'blade',
       credential: 'secret',
     });
@@ -242,8 +242,8 @@ describe('serveurs ICE du signaling NetherNet', () => {
       TurnAuthServers: [{ Urls: ['turn:relay.example.net:3478'], Username: 'u', Password: 'p' }],
       StunServers: [{ Urls: ['stun:stun.example.net:3478'] }],
     });
-    expect(servers).toContainEqual({
-      urls: 'turn:relay.example.net:3478?transport=udp',
+    expect(servers[0]).toEqual({
+      urls: 'turn:relay.example.net:3478',
       username: 'u',
       credential: 'p',
     });
@@ -253,10 +253,17 @@ describe('serveurs ICE du signaling NetherNet', () => {
   it('lit les identifiants embarqués dans l’URL TURN', () => {
     const servers = parseTurnServers({ TurnAuthServers: [{ Urls: ['turn:user:p%40ss@relay.example.net:3478'] }] });
     expect(servers[0]).toEqual({
-      urls: 'turn:relay.example.net:3478?transport=udp',
+      urls: 'turn:relay.example.net:3478',
       username: 'user',
       credential: 'p%40ss',
     });
+  });
+
+  it('garde l’URL TCP annoncée par le signaling en premier', () => {
+    expect(expandTurnUrls('turn:relay.example.net:3478?transport=tcp')).toEqual([
+      'turn:relay.example.net:3478?transport=tcp',
+      'turns:relay.example.net:5349?transport=tcp',
+    ]);
   });
 
   it('dédoublonne les variantes et ne fuit pas le secret dans le journal', () => {
