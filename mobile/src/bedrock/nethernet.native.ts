@@ -283,6 +283,7 @@ export class NetherNetClient implements NetherNetTransport {
       const timer = setTimeout(() => reject(new Error('NetherNet : négociation services expirée')), CHANNEL_TIMEOUT_MS);
       const finish = () => clearTimeout(timer);
       ws.onopen = () => {
+        if (this.closed) return;
         this.log('WebSocket signaling ouvert');
         this.pingTimer = setInterval(() => {
           if (ws.readyState === 1) {
