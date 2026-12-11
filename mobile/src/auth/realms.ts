@@ -9,7 +9,7 @@
 
 import { Account, DEFAULT_ENDPOINTS } from './microsoft';
 
-export const REALMS_CLIENT_VERSION = '1.26.60';
+export const REALMS_CLIENT_VERSION = '1.26.70';
 
 export interface Realm {
   id: string;

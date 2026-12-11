@@ -137,13 +137,19 @@ function repairSchema(types: Record<string, unknown>): Record<string, unknown> {
   return types;
 }
 
+const types12660 = repairSchema((schema12660 as any).types);
+
 export const BUNDLED_VERSIONS: VersionSchema[] = [
   { version: '1.21.70', protocolVersion: 786, types: repairSchema((schema12170 as any).types) },
-  { version: '1.26.60', protocolVersion: 2225, types: repairSchema((schema12660 as any).types) },
+  { version: '1.26.60', protocolVersion: 2225, types: types12660 },
+  // minecraft-data n'a pas encore publié de schéma 1.26.70 : les paquets
+  // connus de 1.26.60 restent le meilleur décodage pour annoncer 2259.
+  { version: '1.26.70', protocolVersion: 2259, types: types12660 },
 ];
 
 /** Version la plus récente embarquée, utilisée quand un Realm ne l'annonce pas. */
 export const LATEST_PROTOCOL_VERSION = BUNDLED_VERSIONS[BUNDLED_VERSIONS.length - 1].protocolVersion;
+export const LATEST_GAME_VERSION = BUNDLED_VERSIONS[BUNDLED_VERSIONS.length - 1].version;
 
 /** Version embarquée la plus proche du protocole annoncé par le serveur. */
 export function schemaForProtocol(protocolVersion: number): VersionSchema {

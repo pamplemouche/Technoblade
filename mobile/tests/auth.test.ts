@@ -393,7 +393,7 @@ describe('RealmsClient — Realms Bedrock', () => {
       { id: '5678', name: 'Hiver', state: 'CLOSED', playerCount: 0, maxPlayers: 10, address: undefined },
     ]);
     expect(calls[0].headers.authorization).toBe('XBL3.0 x=user-hash;xsts-token');
-    expect(calls[0].headers['client-version']).toBe('1.26.60');
+    expect(calls[0].headers['client-version']).toBe('1.26.70');
   });
 
   it('résout l’adresse d’un Realm ouvert', async () => {
@@ -457,7 +457,7 @@ describe('RealmsClient — Realms Bedrock', () => {
     ]);
     expect(delays).toEqual([0, 1]);
     expect(calls[0].headers['accept-language']).toContain('fr-FR');
-    expect(calls[0].headers['client-version']).toBe('1.26.60');
+    expect(calls[0].headers['client-version']).toBe('1.26.70');
   });
 
   it('utilise 5 s par défaut quand Retry-After est absent', async () => {

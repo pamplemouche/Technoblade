@@ -11,7 +11,7 @@ import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { BedrockClient, SpawnState, isHeavyPacket } from '../src/bedrock/client';
+import { BedrockClient, SpawnState, isHeavyPacket, playStatusLabel } from '../src/bedrock/client';
 import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
 import { randomUuid } from '../src/bedrock/uuid';
 import { NodeUdpSocket } from './helpers/nodeUdp';
@@ -266,11 +266,28 @@ describe('client Bedrock authentifié', () => {
     }
   });
 
+  it('journalise PlayStatus 1 comme LOGIN_FAILED_CLIENT avec la cause version', () => {
+    const client = new SpyClient();
+    const logs: string[] = [];
+    const errors: string[] = [];
+    client.onLog = (message) => logs.push(message);
+    client.onError = (error) => errors.push(error.message);
+
+    client.feed('play_status', { status: 1 });
+
+    expect(logs).toEqual(['PlayStatus 1 = LOGIN_FAILED_CLIENT (version client obsolète)']);
+    expect(errors).toEqual(['login refusé par le serveur : failed_client']);
+    expect(playStatusLabel('failed_client')).toBe('PlayStatus 1 = LOGIN_FAILED_CLIENT (version client obsolète)');
+  });
+
   it('échoue proprement quand le login est refusé', () => {
     const client = new SpyClient();
     const errors: string[] = [];
+    const logs: string[] = [];
     client.onError = (error) => errors.push(error.message);
+    client.onLog = (message) => logs.push(message);
     client.feed('play_status', { status: 'failed_server_full' });
     expect(errors).toEqual(['login refusé par le serveur : failed_server_full']);
+    expect(logs).toEqual(['PlayStatus 7 = LOGIN_FAILED_SERVER_FULL (serveur plein)']);
   });
 });

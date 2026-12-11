@@ -8,7 +8,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { BedrockCodec, BUNDLED_VERSIONS, schemaForProtocol } from '../src/bedrock/codec';
+import {
+  BedrockCodec,
+  BUNDLED_VERSIONS,
+  LATEST_GAME_VERSION,
+  LATEST_PROTOCOL_VERSION,
+  schemaForProtocol,
+} from '../src/bedrock/codec';
 import { authInputParams } from '../src/bedrock/inputs';
 import { generateKeyPair } from '../src/bedrock/crypto';
 import { buildLoginPacket } from '../src/bedrock/login';
@@ -50,15 +56,21 @@ describe('codec Bedrock', () => {
     });
   });
 
-  it('encode RequestNetworkSettings 0xC1 avec le protocole 2225 en little-endian', () => {
-    const modern = new BedrockCodec(schemaForProtocol(2225));
-    const packet = modern.encode('request_network_settings', { client_protocol: 2225 });
+  it('encode RequestNetworkSettings 0xC1 avec le protocole 2259 (0x000008d3)', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2259));
+    const packet = modern.encode('request_network_settings', { client_protocol: 2259 });
 
-    expect(packet[0]).toBe(0xc1);
+    expect(Array.from(packet)).toEqual([0xc1, 0x01, 0x00, 0x00, 0x08, 0xd3]);
     expect(modern.decode(packet)).toMatchObject({
       name: 'request_network_settings',
-      params: { client_protocol: 2225 },
+      params: { client_protocol: 2259 },
     });
+  });
+
+  it('annonce 2259 / 1.26.70 comme version NetherNet par défaut', () => {
+    expect(LATEST_PROTOCOL_VERSION).toBe(2259);
+    expect(LATEST_GAME_VERSION).toBe('1.26.70');
+    expect(schemaForProtocol(2259).protocolVersion).toBe(2259);
   });
 
   it('encode resource_pack_client_response avec le schéma 1.26.60', () => {
