@@ -8,7 +8,10 @@ import {
   fingerprintsPayload,
   verifyServerIdentity,
 } from '../src/bedrock/nethernetIdentity';
-import { NetherNetAssembler, fragmentMessage, netherNetCloseReason } from '../src/bedrock/nethernetFraming';
+import { NetherNetAssembler, fragmentMessage, hexBytes, netherNetCloseReason, readNetherNetFrame } from '../src/bedrock/nethernetFraming';
+import { BedrockCodec, schemaForProtocol } from '../src/bedrock/codec';
+import { BedrockFraming } from '../src/bedrock/frame';
+import { describeIceServers, expandTurnUrls, parseTurnServers } from '../src/bedrock/nethernetMedia';
 import { probeNetherNet } from '../src/bedrock/nethernetProbe';
 import { encodeServicesSignal, parseServicesReceive } from '../src/bedrock/nethernetServices';
 import { createServer } from 'node:http';
@@ -158,6 +161,116 @@ describe('fragmentation NetherNet', () => {
     expect(reason).toContain('sctp=closed');
     expect(reason).toContain('canal=closed');
     expect(reason).toContain('peer closed');
+  });
+});
+
+describe('trame 0xC1 sur ReliableDataChannel', () => {
+  function handshakeMessage(): Uint8Array {
+    const codec = new BedrockCodec(schemaForProtocol(2259));
+    const framing = new BedrockFraming({ batchHeader: false, compressorInHeader: true });
+    const batch = framing.encode(codec.encode('request_network_settings', { client_protocol: 2259 }));
+    return fragmentMessage(batch)[0];
+  }
+
+  it('envoie 0x00 + longueur VarInt + 0xC1 sans 0xFE ni double préfixe', () => {
+    const codec = new BedrockCodec(schemaForProtocol(2259));
+    const framing = new BedrockFraming({ batchHeader: false, compressorInHeader: true });
+    const batch = framing.encode(codec.encode('request_network_settings', { client_protocol: 2259 }));
+
+    // Lot NetherNet : uniquement la longueur VarInt (6) puis le paquet.
+    expect(Array.from(batch)).toEqual([0x06, 0xc1, 0x01, 0x00, 0x00, 0x08, 0xd3]);
+    expect(Array.from(batch)).not.toContain(0xfe);
+
+    const [message] = fragmentMessage(batch);
+    // En-tête de fragmentation (0) puis le lot, rien d'autre.
+    expect(Array.from(message)).toEqual([0x00, 0x06, 0xc1, 0x01, 0x00, 0x00, 0x08, 0xd3]);
+    expect(hexBytes(message)).toBe('00 06 c1 01 00 00 08 d3');
+  });
+
+  it('relit le protocole 2259 exact dans la trame de handshake', () => {
+    expect(readNetherNetFrame(handshakeMessage())).toEqual({
+      fragmentHeader: 0,
+      batchLength: 6,
+      packetId: 0xc1,
+      protocol: 2259,
+    });
+  });
+});
+
+describe('serveurs ICE du signaling NetherNet', () => {
+  it('extrait TURN et STUN de la réponse JSON-RPC', () => {
+    const servers = parseTurnServers({
+      ExpirationInSeconds: 300,
+      TurnAuthServers: [
+        { Urls: ['turn:relay.example.net:3478'], Username: 'blade', Password: 'secret' },
+        { Urls: ['stun:stun.example.net:3478'] },
+      ],
+    });
+
+    expect(servers).toContainEqual({
+      urls: 'turn:relay.example.net:3478?transport=udp',
+      username: 'blade',
+      credential: 'secret',
+    });
+    expect(servers).toContainEqual({
+      urls: 'turn:relay.example.net:3478?transport=tcp',
+      username: 'blade',
+      credential: 'secret',
+    });
+    expect(servers).toContainEqual({ urls: 'stun:stun.example.net:3478' });
+    // Un STUN ne reçoit jamais les identifiants TURN.
+    expect(servers.filter((server) => server.urls.startsWith('stun:'))).toEqual([
+      { urls: 'stun:stun.example.net:3478' },
+    ]);
+  });
+
+  it('accepte une réponse sérialisée, une enveloppe result et un URL unique', () => {
+    const serialized = JSON.stringify({
+      result: {
+        TurnAuthServers: [
+          { urls: 'turns:relay.example.net:5349?transport=tcp', username: 'u', credential: 'p' },
+        ],
+      },
+    });
+    expect(parseTurnServers(serialized)).toEqual([
+      { urls: 'turns:relay.example.net:5349?transport=tcp', username: 'u', credential: 'p' },
+    ]);
+  });
+
+  it('rassemble TurnAuthServers et StunServers séparés', () => {
+    const servers = parseTurnServers({
+      TurnAuthServers: [{ Urls: ['turn:relay.example.net:3478'], Username: 'u', Password: 'p' }],
+      StunServers: [{ Urls: ['stun:stun.example.net:3478'] }],
+    });
+    expect(servers).toContainEqual({
+      urls: 'turn:relay.example.net:3478?transport=udp',
+      username: 'u',
+      credential: 'p',
+    });
+    expect(servers).toContainEqual({ urls: 'stun:stun.example.net:3478' });
+  });
+
+  it('lit les identifiants embarqués dans l’URL TURN', () => {
+    const servers = parseTurnServers({ TurnAuthServers: [{ Urls: ['turn:user:p%40ss@relay.example.net:3478'] }] });
+    expect(servers[0]).toEqual({
+      urls: 'turn:relay.example.net:3478?transport=udp',
+      username: 'user',
+      credential: 'p%40ss',
+    });
+  });
+
+  it('dédoublonne les variantes et ne fuit pas le secret dans le journal', () => {
+    expect(expandTurnUrls('turn:relay.example.net:3478?transport=udp')).toEqual([
+      'turn:relay.example.net:3478?transport=udp',
+      'turn:relay.example.net:3478?transport=tcp',
+      'turns:relay.example.net:5349?transport=tcp',
+    ]);
+    const summary = describeIceServers([
+      { urls: 'turn:relay.example.net:3478', username: 'blade', credential: 'super-secret' },
+    ]);
+    expect(summary[0]).toContain('blade');
+    expect(summary[0]).toContain('secret 12 o');
+    expect(summary[0]).not.toContain('super-secret');
   });
 });
 

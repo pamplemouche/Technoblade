@@ -1474,9 +1474,8 @@ export class BedrockClient {
       return;
     }
     if (info.key === 'player_spawn') {
-      // Certains serveurs envoient `player_spawn` avant `start_game` : le
-      // signaling a alors terminé son travail, on peut arrêter de le craindre.
-      this.nether?.startGame?.();
+      // Le signaling reste critique jusqu'à StartGame (0x0B) : `player_spawn`
+      // peut arriver avant `start_game` et ne doit pas fermer cette fenêtre.
       if (this.spawn) this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
       // Sans rayon demandé, la plupart des serveurs n'envoient jamais le terrain.
       this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
