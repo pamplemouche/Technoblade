@@ -99,16 +99,15 @@ function splitCredentials(rawUrl: string): { url: string; username?: string; cre
 
 /**
  * Ajoute les variantes que le client Bedrock essaie sur un relais TURN :
- * UDP explicite, TCP, puis TLS sur 5349. Les URLs `stun:` restent uniques.
+ * l'URL d'origine, TCP, puis TLS sur 5349. Les URLs `stun:` restent uniques.
  */
 export function expandTurnUrls(rawUrl: string): string[] {
   const url = rawUrl.trim();
   if (!url) return [];
   if (!/^turns?:(?:\/\/)?/i.test(url)) return [url];
 
-  const isTls = /^turns:/i.test(url);
   const normalized = url.replace(/^turn:\/\/?/i, 'turn:').replace(/^turns:\/\/?/i, 'turns:');
-  const variants: string[] = [];
+  const variants: string[] = [normalized];
   const push = (value: string) => {
     if (!variants.includes(value)) variants.push(value);
   };
@@ -119,10 +118,11 @@ export function expandTurnUrls(rawUrl: string): string[] {
       ? normalized.replace(/([?&]transport=)[^&]*/i, `$1${transport}`)
       : `${normalized}${normalized.includes('?') ? '&' : '?'}transport=${transport}`;
 
-  if (isTls) {
+  // L'URL annoncée par le signaling reste la première : le relais peut être
+  // TCP-only et une variante UDP inventée ferait échouer la collecte.
+  if (/^turns:/i.test(normalized)) {
     push(withTransport('tcp'));
   } else {
-    push(withTransport('udp'));
     push(withTransport('tcp'));
     const host = normalized.replace(/^turn:(?:\/\/)?/i, '').split(/[:?]/)[0];
     if (host) push(`turns:${host}:5349?transport=tcp`);
