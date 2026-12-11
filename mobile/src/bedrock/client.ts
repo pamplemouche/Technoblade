@@ -1316,20 +1316,23 @@ export class BedrockClient {
   }
 
   close(reason = 'fermeture locale'): void {
-    if (this.status === 'closed') return;
-    this.combat?.stop();
-    this.combat = null;
-    this.shieldRaised = false;
-    this.bowDraw = null;
-    this.falling = false;
-    this.mlgUntil = 0;
-    this.cobwebUntil = 0;
-    this.stopMoving();
-    this.listeners.clear();
-    this.setStatus('closed');
+    if (this.status !== 'closed') {
+      this.combat?.stop();
+      this.combat = null;
+      this.shieldRaised = false;
+      this.bowDraw = null;
+      this.falling = false;
+      this.mlgUntil = 0;
+      this.cobwebUntil = 0;
+      this.stopMoving();
+      this.listeners.clear();
+      this.setStatus('closed');
+    }
     try {
       this.raknet?.close(reason);
-      this.nether?.close(reason);
+      // `manual` ferme le signaling même si une erreur interne l'a conservé
+      // avant StartGame ; un départ volontaire ne doit pas laisser le WS ouvert.
+      this.nether?.close(reason, { manual: true });
     } finally {
       this.socket?.close();
     }

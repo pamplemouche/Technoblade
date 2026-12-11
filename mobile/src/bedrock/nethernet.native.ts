@@ -123,11 +123,7 @@ export class NetherNetClient implements NetherNetTransport {
     );
     this.watchIceErrors(pc);
     this.wireChannel(reliable);
-    unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (HTTP) · ${channelInfo(unreliable)}`);
-    unreliable.onclose = (event: any) =>
-      this.log(`UnreliableDataChannel.onclose (HTTP) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
-    unreliable.onerror = (event: any) =>
-      this.log(`UnreliableDataChannel.onerror (HTTP) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
+    this.watchUnreliable(unreliable, 'HTTP');
 
     const opened = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('NetherNet : data channel non ouvert (UDP bloqué ?)')), CHANNEL_TIMEOUT_MS);
@@ -159,6 +155,7 @@ export class NetherNetClient implements NetherNetTransport {
       this.watchPeer(pc, (reason) => {
         clearTimeout(timer);
         this.notifyClosed(reason);
+        this.close(reason);
         reject(new Error(reason));
       });
     });
@@ -205,8 +202,14 @@ export class NetherNetClient implements NetherNetTransport {
     this.sendNow(payload);
   }
 
-  close(reason = 'fermeture locale'): void {
-    if (this.closed) return;
+  close(reason = 'fermeture locale', options: { manual?: boolean } = {}): void {
+    const manual = options.manual === true;
+    if (this.closed) {
+      // Une fermeture interne avant StartGame a pu conserver le signaling :
+      // un départ volontaire doit pouvoir le fermer malgré `closed`.
+      if (manual) this.closeSignaling(reason, true);
+      return;
+    }
     this.closed = true;
     this.refreshPeerState();
     this.queue = [];
@@ -215,16 +218,30 @@ export class NetherNetClient implements NetherNetTransport {
     this.rejectLegacyCredentials(new Error('signaling NetherNet fermé'));
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
+    // Avant StartGame, seule une fermeture manuelle coupe le signaling : le
+    // relais peut encore avoir besoin du WebSocket pour la négociation.
+    if (manual || this.gameStarted) this.closeSignaling(reason, manual);
+    else this.log(`WebSocket signaling conservé (gameStarted=false) : ${reason}`);
     try {
-      this.ws?.close();
       this.reliable?.close();
       this.unreliable?.close();
       this.pc?.close();
     } finally {
-      this.ws = null;
       this.pc = null;
     }
     this.notifyClosed(reason);
+  }
+
+  private closeSignaling(reason: string, manual: boolean): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    try {
+      ws.close(1000, manual ? 'départ volontaire' : 'session terminée');
+      this.log(`WebSocket signaling fermé localement (${reason})`);
+    } catch {
+      this.log(`WebSocket signaling déjà fermé (${reason})`);
+    }
   }
 
   /** Signaling Xbox/Realms : WebSocket authentifié, TURN, puis offre WebRTC. */
@@ -279,6 +296,7 @@ export class NetherNetClient implements NetherNetTransport {
         this.startServicesPeer(options, ws, pending, localId, remoteId, connectionId, protocol, resolve, reject, finish);
       };
       ws.onmessage = (event: { data: unknown }) => {
+        if (this.closed) return;
         try {
           const message = JSON.parse(String(event.data));
           this.log(`ws ← ${summarizeMessage(message)}`);
@@ -371,11 +389,7 @@ export class NetherNetClient implements NetherNetTransport {
       this.log(`DataChannels créés · ${channelInfo(reliable)} | ${channelInfo(unreliable)}`);
       this.watchIceErrors(pc);
       this.wireChannel(reliable);
-      unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (services) · ${channelInfo(unreliable)}`);
-      unreliable.onclose = (event: any) =>
-        this.log(`UnreliableDataChannel.onclose (services) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
-      unreliable.onerror = (event: any) =>
-        this.log(`UnreliableDataChannel.onerror (services) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
+      this.watchUnreliable(unreliable, 'services');
       reliable.onopen = () => {
         finish();
         this.log(`ReliableDataChannel.onopen (services) · ${channelInfo(reliable)} · signaling maintenu jusqu’à StartGame 0x0B`);
@@ -421,6 +435,7 @@ export class NetherNetClient implements NetherNetTransport {
       this.watchPeer(pc, (reason) => {
         finish();
         this.notifyClosed(reason);
+        this.close(reason);
         rejectOpen(new Error(reason));
       });
       const offer = await pc.createOffer();
@@ -706,12 +721,12 @@ export class NetherNetClient implements NetherNetTransport {
   private openChannel(resolve: () => void, reject: (error: Error) => void): void {
     try {
       this.lastOutboundHex = '';
-      this.log('ReliableDataChannel.onopen · envoi 0xC1 (fragment 0x00 + longueur VarInt, sans 0xFE)');
+      this.log('ReliableDataChannel.onopen · handshake immédiat (0xC1 si protocole ≥ 554, sans 0xFE)');
       this.onOpen();
       if (this.lastOutboundHex) {
-        this.log(`→ 0xC1 RequestNetworkSettings trame exacte : ${this.lastOutboundHex}`);
+        this.log(`→ première trame exacte : ${this.lastOutboundHex}`);
       } else {
-        this.log('→ 0xC1 non envoyé : le protocole négocié ne demande pas network_settings');
+        this.log('→ aucune trame initiale : le protocole négocié ne demande pas network_settings');
       }
       this.flush();
       resolve();
@@ -768,9 +783,8 @@ export class NetherNetClient implements NetherNetTransport {
         const bytes = toBytes(event.data);
         this.receivedPackets += 1;
         if (this.receivedPackets <= 4) {
-          const prefix = hexPrefix(bytes);
-          this.firstReceived.push(prefix);
-          this.log(`← DataChannel ${prefix}`);
+          this.firstReceived.push(hexPrefix(bytes));
+          this.log(`← ReliableDataChannel · ${bytes.length} o · ${hexBytes(bytes)}`);
         }
         const message = this.assembler.push(bytes);
         if (message) this.onGamePacket(message);
@@ -779,6 +793,21 @@ export class NetherNetClient implements NetherNetTransport {
         this.close('fragment NetherNet illisible');
       }
     };
+  }
+
+  /**
+   * Le canal instable ne porte pas le handshake Bedrock : sa fermeture est
+   * diagnostique seulement et ne doit jamais couper le canal fiable, le PC ni
+   * le WebSocket de signaling.
+   */
+  private watchUnreliable(channel: any, transport: 'HTTP' | 'services'): void {
+    const log = (event: string, detail?: any) => {
+      const extra = detail === undefined ? '' : ` · ${channelEventDetail(detail)}`;
+      this.log(`UnreliableDataChannel.${event} (${transport}) · ${channelInfo(channel)}${extra}`);
+    };
+    channel.onopen = () => log('onopen');
+    channel.onclose = (event: any) => log('onclose', event);
+    channel.onerror = (event: any) => log('onerror', event);
   }
 
   private sendNow(payload: Uint8Array): void {

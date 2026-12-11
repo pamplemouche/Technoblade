@@ -47,5 +47,5 @@ export interface NetherNetTransport {
   startGame?: () => void;
   connect(options: NetherNetOptions): Promise<NetherNetInfo>;
   send(payload: Uint8Array): void;
-  close(reason?: string): void;
+  close(reason?: string, options?: { manual?: boolean }): void;
 }

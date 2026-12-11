@@ -22,7 +22,7 @@ export class NetherNetClient implements NetherNetTransport {
     throw new Error('NetherNet non connecté');
   }
 
-  close(_reason = 'fermeture locale'): void {
+  close(_reason = 'fermeture locale', _options?: { manual?: boolean }): void {
     // Rien à fermer dans le repli.
   }
 }
