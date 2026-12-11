@@ -190,8 +190,13 @@ export function isAckPacket(bytes: Uint8Array): boolean {
   if (kind !== PACKET.ACK && kind !== PACKET.NACK) return false;
   const count = (bytes[1] << 8) | bytes[2];
   if (count === 0) return false;
-  const entrySize = bytes[3] === 1 ? 4 : 7;
-  return bytes.length === 3 + count * entrySize;
+  // Enregistrements mixtes single/range : parcourir, pas supposer une taille.
+  let offset = 3;
+  for (let index = 0; index < count; index += 1) {
+    if (offset >= bytes.length) return false;
+    offset += bytes[offset] === 1 ? 4 : 7;
+  }
+  return offset === bytes.length;
 }
 
 export interface LayerOptions {
@@ -221,9 +226,9 @@ export class RakNetLayer {
   private readonly pending = new Map<number, { frames: Uint8Array[]; attempts: number; sentAt: number }>();
   private readonly ackQueue: number[] = [];
   private readonly seenReliable = new Set<number>();
-  private readonly orderingBuffer = new Map<number, Uint8Array>();
+  private readonly orderingBuffer = new Map<string, Uint8Array>();
   private readonly fragments = new Map<number, { count: number; parts: Map<number, Uint8Array>; bytes: number }>();
-  private expectedOrdering = 0;
+  private readonly expectedOrdering = new Map<number, number>();
 
   onPayload: (payload: Uint8Array) => void = () => undefined;
   onClose: (reason: string) => void = () => undefined;
@@ -289,29 +294,37 @@ export class RakNetLayer {
 
     while (reader.remaining > 0) {
       const frame = decodeFrame(reader);
-      if (frame.reliability !== RELIABILITY.unreliable) {
-        const index = frame.reliableIndex ?? -1;
-        if (this.seenReliable.has(index)) continue; // renvoi : déjà traité
-        this.seenReliable.add(index);
+      if (frame.reliableIndex !== undefined) {
+        if (this.seenReliable.has(frame.reliableIndex)) continue; // renvoi : déjà traité
+        this.seenReliable.add(frame.reliableIndex);
+        if (this.seenReliable.size > 100_000) {
+          for (const old of this.seenReliable) {
+            this.seenReliable.delete(old);
+            if (this.seenReliable.size <= 90_000) break;
+          }
+        }
       }
       this.accept(frame);
     }
   }
 
   handleAcks(records: AckRecord[]): void {
-    for (const record of records) {
-      for (let sequence = record.start; sequence <= record.end; sequence += 1) this.pending.delete(sequence);
+    // Itérer les envois en attente, jamais l'intervalle annoncé : un range
+    // forgé (0..16 M) ne doit pas boucler des millions de fois.
+    for (const sequence of [...this.pending.keys()]) {
+      if (records.some((record) => sequence >= record.start && sequence <= record.end)) {
+        this.pending.delete(sequence);
+      }
     }
   }
 
   handleNacks(records: AckRecord[]): void {
-    for (const record of records) {
-      for (let sequence = record.start; sequence <= record.end; sequence += 1) {
-        const entry = this.pending.get(sequence);
-        if (!entry) continue;
-        this.pending.delete(sequence);
-        this.dispatch(entry.frames);
-      }
+    for (const sequence of [...this.pending.keys()]) {
+      if (!records.some((record) => sequence >= record.start && sequence <= record.end)) continue;
+      const entry = this.pending.get(sequence);
+      if (!entry) continue;
+      this.pending.delete(sequence);
+      this.dispatch(entry.frames, entry.attempts);
     }
   }
 
@@ -343,14 +356,16 @@ export class RakNetLayer {
         this.close(`pas d’accusé après ${entry.attempts} renvois`);
         return;
       }
-      this.dispatch(entry.frames);
+      this.dispatch(entry.frames, entry.attempts);
     }
   }
 
-  private dispatch(frames: Uint8Array[]): void {
+  private dispatch(frames: Uint8Array[], previousAttempts = 0): void {
     const sequence = this.sequence;
     this.sequence = (this.sequence + 1) & 0xffffff;
-    this.pending.set(sequence, { frames, attempts: (this.pending.get(sequence)?.attempts ?? 0) + 1, sentAt: Date.now() });
+    // Le compteur suit le datagramme, pas son numéro de séquence : chaque
+    // renvoi part avec un nouveau numéro, sinon maxAttempts ne mord jamais.
+    this.pending.set(sequence, { frames, attempts: previousAttempts + 1, sentAt: Date.now() });
     this.socket.send(encodeDatagram(sequence, frames), this.remote.host, this.remote.port).catch(() => undefined);
   }
 
@@ -393,14 +408,17 @@ export class RakNetLayer {
       this.onPayload(payload);
       return;
     }
+    const channel = frame.orderingChannel ?? 0;
     const ordering = frame.orderingIndex ?? 0;
-    this.orderingBuffer.set(ordering, payload);
-    while (this.orderingBuffer.has(this.expectedOrdering)) {
-      const next = this.orderingBuffer.get(this.expectedOrdering)!;
-      this.orderingBuffer.delete(this.expectedOrdering);
-      this.expectedOrdering = (this.expectedOrdering + 1) & 0xffffff;
+    this.orderingBuffer.set(`${channel}:${ordering}`, payload);
+    let expected = this.expectedOrdering.get(channel) ?? 0;
+    while (this.orderingBuffer.has(`${channel}:${expected}`)) {
+      const next = this.orderingBuffer.get(`${channel}:${expected}`)!;
+      this.orderingBuffer.delete(`${channel}:${expected}`);
+      expected = (expected + 1) & 0xffffff;
       this.onPayload(next);
     }
+    this.expectedOrdering.set(channel, expected);
   }
 
   private nextReliableIndex(): number {
@@ -805,6 +823,7 @@ export class RakNetClient {
     this.closed = true;
     this.layer?.close(reason);
     this.layer = null;
+    this.socket.close();
     this.onClose(reason);
   }
 }

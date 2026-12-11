@@ -687,7 +687,11 @@ export class NetherNetClient implements NetherNetTransport {
     }
     if (type === 'CONNECTRESPONSE') {
       this.log('← CONNECTRESPONSE');
-      const answer = /^a=identity:/m.test(data) ? verifyServerIdentity(data).sdp : data;
+      if (!/^a=identity:/m.test(data)) {
+        fail(new Error('CONNECTRESPONSE sans a=identity : réponse serveur non vérifiable, connexion refusée'));
+        return;
+      }
+      const answer = verifyServerIdentity(data).sdp;
       this.pc
         ?.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: answer }))
         .then(async () => {

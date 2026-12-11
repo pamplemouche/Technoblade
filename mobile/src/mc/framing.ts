@@ -9,6 +9,9 @@ import { readVarInt, writeVarInt } from "./varint";
 /** Octets d'un paquet : le buffer peut venir de pako (ArrayBufferLike). */
 export type Bytes = Uint8Array<ArrayBufferLike>;
 
+/** Plafond vanilla d'une trame Java : 2 097 152 octets. */
+export const MAX_FRAME_LENGTH = 2_097_152;
+
 export interface Frame {
   id: number;
   payload: Bytes;
@@ -35,7 +38,13 @@ export function decodeFrameBody(frame: Bytes, compressionEnabled: boolean): Fram
   if (compressionEnabled) {
     const { value: uncompressedLength, offset } = readVarInt(frame, 0);
     const rest = frame.subarray(offset);
+    if (uncompressedLength < 0 || uncompressedLength > MAX_FRAME_LENGTH) {
+      throw new Error(`longueur décompressée invalide (${uncompressedLength})`);
+    }
     payload = uncompressedLength === 0 ? rest : inflate(rest);
+    if (uncompressedLength !== 0 && payload.length !== uncompressedLength) {
+      throw new Error("paquet compressé incohérent : longueur annoncée différente de la longueur réelle");
+    }
   }
   const { value: id, offset } = readVarInt(payload, 0);
   return { id, payload: payload.subarray(offset) };
@@ -53,6 +62,10 @@ export function decodeFrameBody(frame: Bytes, compressionEnabled: boolean): Fram
 export class FrameReader {
   private buffer: Bytes = new Uint8Array(0);
 
+  reset(): void {
+    this.buffer = new Uint8Array(0);
+  }
+
   push(chunk: Bytes): Bytes[] {
     this.buffer = concat(this.buffer, chunk);
     const bodies: Bytes[] = [];
@@ -60,11 +73,14 @@ export class FrameReader {
       let header: { value: number; offset: number };
       try {
         header = readVarInt(this.buffer, 0);
-      } catch {
-        return bodies; // VarInt incomplet : attendre la suite
+      } catch (error) {
+        // VarInt incomplet : attendre la suite. VarInt invalide : échouer net.
+        if (error instanceof Error && error.message.includes("trop grand")) throw error;
+        return bodies;
       }
       const length = header.value;
       if (length < 0) throw new Error("longueur de trame négative");
+      if (length > MAX_FRAME_LENGTH) throw new Error(`trame trop grande (${length} octets)`);
       if (this.buffer.length < header.offset + length) return bodies;
       bodies.push(this.buffer.subarray(header.offset, header.offset + length));
       this.buffer = this.buffer.subarray(header.offset + length);

@@ -36,7 +36,8 @@ export function PlayScreen({ session, snapshot }: { session: LocalSession; snaps
       host: draft.host.trim(),
       port: Number(draft.port) || 25565,
       username: draft.username.trim() || 'TechnoBlade',
-      version: draft.version
+      version: draft.version,
+      online: draft.online
     });
     await session.start();
   };
@@ -51,8 +52,9 @@ export function PlayScreen({ session, snapshot }: { session: LocalSession; snaps
           <Badge label={stateLabel[snapshot.state]} tone={stateTone[snapshot.state]} />
         </View>
         <Body muted>
-          Ce bot tourne sur cet appareil, avec son propre identifiant. Le socket va directement à
-          votre serveur Minecraft Java. Pour un Realm Bedrock, passez par l’onglet Bedrock.
+          Ce bot tourne sur cet appareil et se connecte directement à votre serveur Minecraft
+          Java, y compris en online-mode=true avec votre compte Microsoft. Pour un Realm
+          Bedrock, passez par l’onglet Bedrock.
         </Body>
 
         <View style={styles.inline}>
@@ -78,10 +80,40 @@ export function PlayScreen({ session, snapshot }: { session: LocalSession; snaps
           </View>
         </View>
 
+        <View style={{ gap: spacing.xs }}>
+          <Text style={styles.label}>Mode de connexion</Text>
+          <View style={styles.chips}>
+            <Pressable
+              disabled={!editing}
+              onPress={() => setDraft({ ...draft, online: true })}
+              style={[styles.chip, draft.online && styles.chipActive, !editing && { opacity: 0.5 }]}
+            >
+              <Text style={[styles.chipText, draft.online && styles.chipTextActive]}>
+                En ligne (online-mode=true)
+              </Text>
+            </Pressable>
+            <Pressable
+              disabled={!editing}
+              onPress={() => setDraft({ ...draft, online: false })}
+              style={[styles.chip, !draft.online && styles.chipActive, !editing && { opacity: 0.5 }]}
+            >
+              <Text style={[styles.chipText, !draft.online && styles.chipTextActive]}>
+                Hors ligne (online-mode=false)
+              </Text>
+            </Pressable>
+          </View>
+          {draft.online ? (
+            <Body muted>
+              Le compte Microsoft connecté (onglet Bedrock) et son profil Java officiel sont
+              utilisés : le pseudo ci-dessous est ignoré.
+            </Body>
+          ) : null}
+        </View>
+
         <Field
           label="Pseudo en jeu"
           value={draft.username}
-          editable={editing}
+          editable={editing && !draft.online}
           autoCapitalize="none"
           autoCorrect={false}
           onChangeText={(username) => setDraft({ ...draft, username })}

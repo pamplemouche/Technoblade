@@ -74,9 +74,9 @@ function retryAfterMs(response: Response, fallback: number, now: () => number): 
   const raw = response.headers?.get?.('retry-after');
   if (!raw) return fallback;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1_000, 30_000);
   const date = Date.parse(raw);
-  if (Number.isFinite(date)) return Math.max(date - now(), 0);
+  if (Number.isFinite(date)) return Math.min(Math.max(date - now(), 0), 30_000);
   return fallback;
 }
 
@@ -215,7 +215,7 @@ export class RealmsClient {
         throw new RealmsError('unauthorized', 'Jeton Realms refusé (401) : reconnectez le compte Microsoft.');
       }
 
-      if (response.status === 503) {
+      if ([429, 502, 503, 504].includes(response.status)) {
         lastDetail = text.slice(0, 160);
         if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
         const delayMs = retryAfterMs(response, retryDelay, now);
@@ -235,6 +235,14 @@ export class RealmsClient {
         networkProtocol?: string;
         sessionRegionData?: { regionName?: string };
       };
+      if (!text.trim()) {
+        // 200 corps vide : le Realm se réveille encore, on retente.
+        lastDetail = 'réponse de jointure vide';
+        if (attempt >= attempts || now() - startedAt >= timeoutMs) break;
+        wake(response.status, retryDelay);
+        await sleep(retryDelay);
+        continue;
+      }
       try {
         body = JSON.parse(text);
       } catch {

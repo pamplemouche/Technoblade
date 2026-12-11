@@ -27,6 +27,10 @@ export interface AuthEndpoints {
   multiplayerSession: string;
   /** Profil Xbox : repli quand XSTS omet `gtg`/`xid`. */
   profileSettings?: string;
+  /** Services Minecraft Java : login_with_xbox, profil, entitlements. */
+  minecraftServicesBase?: string;
+  /** Session server Java : `join` pour les serveurs online-mode. */
+  sessionServerBase?: string;
 }
 
 export const MINECRAFT_CLIENT_ID = '00000000402b5328';
@@ -42,12 +46,27 @@ export const DEFAULT_ENDPOINTS: AuthEndpoints = {
   servicesSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/session/start',
   multiplayerSession: 'https://authorization.franchise.minecraft-services.net/api/v1.0/multiplayer/session/start',
   profileSettings: 'https://profile.xboxlive.com/users/me/profile/settings',
+  minecraftServicesBase: 'https://api.minecraftservices.com',
+  sessionServerBase: 'https://sessionserver.mojang.com',
 };
 
 /** Audience XSTS qui porte les claims `xid` (XUID) et `gtg` (Gamertag). */
 export const MULTIPLAYER_RELYING_PARTY = 'https://multiplayer.minecraft.net/';
 /** Audience XSTS acceptée par `profile.xboxlive.com` pour le repli. */
 export const XBOX_PROFILE_RELYING_PARTY = 'http://xboxlive.com';
+/** Audience XSTS des services Minecraft Java (`login_with_xbox`). */
+export const JAVA_RELYING_PARTY = 'rp://api.minecraftservices.com/';
+
+/** Profil Java Edition officiel, celui qu'un serveur online-mode vérifie. */
+export interface JavaProfile {
+  /** UUID sans tirets, tel que renvoyé par les services Minecraft. */
+  id: string;
+  name: string;
+  /** Jeton d'accès Minecraft : sert au `join` du session server. */
+  accessToken: string;
+  /** Expiration du jeton (ms epoch), d'après `expires_in`. */
+  expiresAt: number;
+}
 
 /** Domaine annoncé dans l'assertion NetherNet du client. */
 export const NETHERNET_IDP_DOMAIN = 'https://authorization.franchise.minecraft-services.net';
@@ -408,6 +427,93 @@ export class MicrosoftAuth {
     }
     const token = await this.xstsToken(account.xblToken, account.userHash, relyingParty);
     return { ...token, userHash: token.userHash || account.userHash };
+  }
+
+  /**
+   * Profil Java Edition du compte connecté.
+   *
+   * Chaîne : XSTS (audience `api.minecraftservices.com`) →
+   * `login_with_xbox` → jeton Minecraft → `/minecraft/profile`. C'est ce
+   * jeton, et le nom/UUID officiels, qu'exige un serveur `online-mode=true`.
+   * Un 403 ici signifie le plus souvent que Mojang n'a pas approuvé
+   * l'application pour l'API, ou que le compte ne possède pas Java Edition.
+   */
+  async javaProfile(account: Account): Promise<JavaProfile> {
+    const base = this.endpoints.minecraftServicesBase ?? DEFAULT_ENDPOINTS.minecraftServicesBase!;
+    const xsts = await this.xstsFor(JAVA_RELYING_PARTY, account);
+    const login = await this.postJson(`${base}/authentication/login_with_xbox`, {
+      identityToken: `XBL3.0 x=${xsts.userHash};${xsts.token}`,
+    });
+    const accessToken = login?.access_token;
+    if (!accessToken) {
+      throw new AuthError('malformed', 'Les services Minecraft n’ont pas renvoyé de jeton Java.');
+    }
+    const headers = { accept: 'application/json', authorization: `Bearer ${accessToken}` };
+    const profileResponse = await this.fetchImpl(`${base}/minecraft/profile`, { headers });
+    const profileText = await profileResponse.text();
+    if (!profileResponse.ok) {
+      throw new AuthError(
+        'java-profile',
+        profileResponse.status === 404
+          ? 'Ce compte Microsoft n’a pas de profil Java Edition : vérifiez qu’il possède le jeu.'
+          : `Profil Java refusé (${profileResponse.status}) : ${profileText.slice(0, 160)}`,
+        profileResponse.status,
+      );
+    }
+    const profile = parseJson(profileText);
+    if (!profile?.id || !profile?.name) {
+      throw new AuthError('malformed', 'Profil Java incomplet (id ou nom absent).');
+    }
+    await this.checkJavaEntitlement(base, headers);
+    return {
+      id: String(profile.id),
+      name: String(profile.name),
+      accessToken: String(accessToken),
+      expiresAt: Date.now() + Number(login?.expires_in ?? 86_400) * 1000,
+    };
+  }
+
+  /** Possession de Java Edition, quand l'API veut bien répondre. */
+  private async checkJavaEntitlement(base: string, headers: Record<string, string>): Promise<void> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${base}/entitlements/mcstore`, { headers });
+    } catch {
+      return; // un contrôle indisponible ne doit pas bloquer une session valide
+    }
+    if (!response.ok) return;
+    const body = parseJson(await response.text());
+    const items = Array.isArray(body?.items) ? body.items : null;
+    if (items && items.length === 0) {
+      throw new AuthError('java-entitlement', 'Ce compte Microsoft ne possède pas Minecraft Java Edition.');
+    }
+  }
+
+  /**
+   * Annonce la session au session server Mojang (`online-mode=true`).
+   * Le serveur de jeu vérifiera ensuite avec `hasJoined` et la même
+   * empreinte. Réponse attendue : 204 sans corps.
+   */
+  async joinJavaSession(profile: JavaProfile, serverHash: string): Promise<void> {
+    const base = this.endpoints.sessionServerBase ?? DEFAULT_ENDPOINTS.sessionServerBase!;
+    const response = await this.fetchImpl(`${base}/session/minecraft/join`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        accessToken: profile.accessToken,
+        selectedProfile: profile.id.replace(/-/g, ''),
+        serverId: serverHash,
+      }),
+    });
+    if (response.ok) return;
+    const text = await response.text();
+    throw new AuthError(
+      'java-join',
+      response.status === 403
+        ? 'Session Java refusée (403) : jeton expiré ou compte sans licence, reconnectez le compte Microsoft.'
+        : `Session Java refusée (${response.status}) : ${text.slice(0, 160)}`,
+      response.status,
+    );
   }
 
   private async xboxLiveToken(msAccessToken: string): Promise<XBLToken> {
