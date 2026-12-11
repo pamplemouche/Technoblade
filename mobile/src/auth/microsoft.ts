@@ -337,7 +337,7 @@ export class MicrosoftAuth {
     const session = await this.postJson(this.endpoints.servicesSession, {
       device: {
         applicationType: 'MinecraftPE',
-        gameVersion: options.version ?? '1.26.60',
+        gameVersion: options.version ?? '1.26.70',
         id: randomUuid(),
         memory: String(8 * 1024 * 1024 * 1024),
         platform: 'Windows10',

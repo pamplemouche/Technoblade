@@ -129,6 +129,13 @@ schéma embarqué. L'UUID de `extraData.identity` est normalisé en RFC-4122 v4 
 `XUID` est toujours une chaîne. La chaîne Mojang est validée (`extraData`
 présent, UUID valide, racine en tête) avant d'être envoyée.
 
+Pour les Realms et NetherNet, la cible est le protocole **2259** (`0x000008d3`,
+Bedrock **1.26.70**) : `request_network_settings` (`0xC1`), le login (`0x01`),
+l'en-tête `Client-Version` des requêtes Realms et le `GameVersion` du jeton
+`ClientData` l'annoncent. Un `PlayStatus` (`0x02`) est journalisé en clair dans
+**Session Bedrock** (`PlayStatus 1 = LOGIN_FAILED_CLIENT (version client
+obsolète)`) au lieu d'un code hexadécimal seul.
+
 ## Le cerveau
 
 `src/brain` répond dans cet ordre :

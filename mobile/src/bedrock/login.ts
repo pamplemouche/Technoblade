@@ -24,7 +24,7 @@ export interface LoginOptions {
   keys: KeyPair;
   /** Version du protocole Bedrock négociée avec le serveur. */
   protocolVersion: number;
-  /** Version lisible (1.21.70, 1.26.60…), pour le jeton de données. */
+  /** Version lisible (1.21.70, 1.26.70…), pour le jeton de données. */
   version: string;
   serverAddress: string;
   deviceOS?: number;
@@ -41,16 +41,17 @@ export interface LoginOptions {
 const TITLE_ID = '89692877';
 
 /**
- * Le protocole suffit à fixer `GameVersion` : un Realm 1.26.60 annonce 2225,
+ * Le protocole suffit à fixer `GameVersion` : un Realm 1.26.70 annonce 2259,
  * même si l'interface a gardé une version lisible plus ancienne.
  */
 const GAME_VERSION_BY_PROTOCOL: Record<number, string> = {
+  2259: '1.26.70',
   2225: '1.26.60',
   786: '1.21.70',
 };
 
 export function gameVersionFor(protocolVersion: number, fallback = ''): string {
-  return GAME_VERSION_BY_PROTOCOL[protocolVersion] ?? (fallback || '1.26.60');
+  return GAME_VERSION_BY_PROTOCOL[protocolVersion] ?? (fallback || '1.26.70');
 }
 
 function randomHex(bytes: number, upper = false): string {

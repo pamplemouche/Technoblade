@@ -17,7 +17,14 @@
  */
 
 import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
-import { BedrockCodec, LATEST_PROTOCOL_VERSION, Packet, readPacketId, schemaForProtocol } from './codec';
+import {
+  BedrockCodec,
+  LATEST_GAME_VERSION,
+  LATEST_PROTOCOL_VERSION,
+  Packet,
+  readPacketId,
+  schemaForProtocol,
+} from './codec';
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
@@ -166,6 +173,52 @@ export function isHeavyPacket(packet: Uint8Array): boolean {
   return HEAVY_PACKET_IDS.has(readPacketId(packet));
 }
 
+interface PlayStatusEntry {
+  /** Nom du mapper protodef (`failed_client`). */
+  key: string;
+  /** Nom explicite du code de statut Bedrock. */
+  name: string;
+  hint?: string;
+}
+
+const PLAY_STATUS_BY_CODE: Record<number, PlayStatusEntry> = {
+  0: { key: 'login_success', name: 'LOGIN_SUCCESS' },
+  1: { key: 'failed_client', name: 'LOGIN_FAILED_CLIENT', hint: 'version client obsolète' },
+  2: { key: 'failed_spawn', name: 'LOGIN_FAILED_SPAWN', hint: 'échec de l’apparition' },
+  3: { key: 'player_spawn', name: 'PLAYER_SPAWN' },
+  4: { key: 'failed_invalid_tenant', name: 'LOGIN_FAILED_INVALID_TENANT', hint: 'locataire Xbox invalide' },
+  5: { key: 'failed_vanilla_edu', name: 'LOGIN_FAILED_VANILLA_EDU', hint: 'client vanilla sur serveur Education' },
+  6: { key: 'failed_edu_vanilla', name: 'LOGIN_FAILED_EDU_VANILLA', hint: 'client Education sur serveur vanilla' },
+  7: { key: 'failed_server_full', name: 'LOGIN_FAILED_SERVER_FULL', hint: 'serveur plein' },
+  8: { key: 'failed_editor_vanilla_mismatch', name: 'LOGIN_FAILED_EDITOR_VANILLA_MISMATCH', hint: 'éditeur et vanilla incompatibles' },
+  9: { key: 'failed_vanilla_editor_mismatch', name: 'LOGIN_FAILED_VANILLA_EDITOR_MISMATCH', hint: 'vanilla et éditeur incompatibles' },
+};
+
+export interface PlayStatusInfo extends PlayStatusEntry {
+  code: number;
+}
+
+/** Traduit le mapper protodef (`failed_client`) ou le code brut en libellé lisible. */
+export function playStatusInfo(status: string | number): PlayStatusInfo {
+  const raw = typeof status === 'number' ? String(status) : String(status ?? '').trim();
+  const numeric = raw !== '' && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (Number.isFinite(numeric) && PLAY_STATUS_BY_CODE[numeric]) {
+    return { code: numeric, ...PLAY_STATUS_BY_CODE[numeric] };
+  }
+  const key = raw.toLowerCase();
+  const found = Object.entries(PLAY_STATUS_BY_CODE).find(
+    ([, entry]) => entry.key === key || entry.name.toLowerCase() === key,
+  );
+  if (found) return { code: Number(found[0]), ...found[1] };
+  return { code: Number.isFinite(numeric) ? numeric : -1, key, name: raw ? raw.toUpperCase() : 'INCONNU' };
+}
+
+export function playStatusLabel(status: string | number): string {
+  const info = playStatusInfo(status);
+  const code = info.code >= 0 ? String(info.code) : '?';
+  return `PlayStatus ${code} = ${info.name}${info.hint ? ` (${info.hint})` : ''}`;
+}
+
 export class BedrockClient {
   private socket: UdpSocket | null = null;
   private raknet: RakNetClient | null = null;
@@ -310,6 +363,7 @@ export class BedrockClient {
       // NetherNet n'existe qu'à partir de 1.26.60 : la version embarquée la
       // plus récente est le bon repli si `/v1/join` ne l'annonce pas.
       protocolVersion = protocolVersion || LATEST_PROTOCOL_VERSION;
+      version = version || LATEST_GAME_VERSION;
     }
 
     if (transport === 'raknet') {
@@ -344,7 +398,7 @@ export class BedrockClient {
           (error.packetId === PACKET.OPEN_CONNECTION_REPLY_1 || error.packetId === PACKET.OPEN_CONNECTION_REPLY_2);
         if (requestedTransport !== 'auto' || !handshakeTimeout) throw error;
         if (!options.identity?.token) {
-          throw new Error(`${error.message} Bedrock 26.60+ exige NetherNet : connectez un compte Microsoft.`);
+          throw new Error(`${error.message} Bedrock 26.70+ exige NetherNet : connectez un compte Microsoft.`);
         }
 
         const info = await probeNetherNet(host, port, 4_000);
@@ -352,7 +406,7 @@ export class BedrockClient {
         transport = 'nethernet';
         secure = info.secure;
         protocolVersion = protocolVersion || Number(info.protocol) || LATEST_PROTOCOL_VERSION;
-        version = version || info.version || '';
+        version = version || info.version || LATEST_GAME_VERSION;
         this.setStatus(
           'connecting',
           `RakNet 0x${error.packetId.toString(16).padStart(2, '0')} absent : repli NetherNet.`,
@@ -1360,7 +1414,7 @@ export class BedrockClient {
         return;
       }
       case 'play_status': {
-        this.handlePlayStatus(String(decoded.params.status));
+        this.handlePlayStatus(decoded.params.status);
         return;
       }
       case 'resource_packs_info': {
@@ -1412,12 +1466,14 @@ export class BedrockClient {
     }
   }
 
-  private handlePlayStatus(status: string): void {
-    if (status === 'login_success') {
+  private handlePlayStatus(status: string | number): void {
+    const info = playStatusInfo(status);
+    this.onLog(playStatusLabel(status));
+    if (info.key === 'login_success') {
       this.setStatus('logged_in');
       return;
     }
-    if (status === 'player_spawn') {
+    if (info.key === 'player_spawn') {
       // Certains serveurs envoient `player_spawn` avant `start_game` : le
       // signaling a alors terminé son travail, on peut arrêter de le craindre.
       this.nether?.startGame?.();
@@ -1426,8 +1482,8 @@ export class BedrockClient {
       this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
       return;
     }
-    if (status.startsWith('failed')) {
-      this.fail(new Error(`login refusé par le serveur : ${status}`));
+    if (info.key.startsWith('failed')) {
+      this.fail(new Error(`login refusé par le serveur : ${info.key}`));
     }
   }
 
