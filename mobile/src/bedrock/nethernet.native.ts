@@ -789,12 +789,14 @@ export class NetherNetClient implements NetherNetTransport {
       if (frame.packetId === 0xc1) {
         this.firstSent.push(hexPrefix(fragment));
         this.log(
-          `→ 0xC1 RequestNetworkSettings · fragment=${frame.fragmentHeader} · longueur=${frame.batchLength} · protocole=${frame.protocol} · dc.send(${hexBytes(fragment)})`,
+          `→ 0xC1 RequestNetworkSettings · canal=${this.reliable?.readyState} · fragment=${frame.fragmentHeader} · longueur=${frame.batchLength} · protocole=${frame.protocol} · dc.send(${hexBytes(fragment)})`,
         );
       } else if (this.sentPackets <= 4) {
         const prefix = hexPrefix(fragment);
         this.firstSent.push(prefix);
-        this.log(`→ DataChannel ${prefix} · dc.send(${hexPrefix(fragment, 64)})`);
+        this.log(
+          `→ DataChannel ${prefix} · canal=${this.reliable?.readyState} · dc.send(${hexPrefix(fragment, 64)})`,
+        );
       }
       // react-native-webrtc accepte les ArrayBufferView : on envoie la vue
       // exacte, sans copie ni enveloppe supplémentaire.
