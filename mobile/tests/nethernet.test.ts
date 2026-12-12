@@ -109,7 +109,7 @@ describe('login NetherNet', () => {
       multiplayerToken: 'multiplayer-token',
     });
     const identity = JSON.parse(packet.tokens.identity);
-    expect(identity.AuthenticationType).toBe(0);
+    expect(identity.AuthenticationType).toBe(1);
     expect(identity.Token).toBe('multiplayer-token');
     expect(JSON.parse(identity.Certificate).chain).toEqual(['signed-chain']);
   });
