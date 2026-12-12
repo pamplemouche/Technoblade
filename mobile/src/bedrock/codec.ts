@@ -442,13 +442,7 @@ export class BedrockCodec {
     if (name === 'text') {
       outgoing = this.textParams(params);
     } else if (name === 'resource_pack_client_response') {
-      const status = params.response_status ?? params.response_status_name;
-      outgoing = {
-        ...params,
-        ...(status !== undefined ? { response_status: status } : {}),
-        response_status_name: params.response_status_name ?? status,
-        resourcepackids: params.resourcepackids ?? [],
-      };
+      return encodeResourcePackClientResponse(params);
     }
     const buffer: Buffer = this.proto.createPacketBuffer('mcpe_packet', { name, params: outgoing });
     return Uint8Array.from(buffer);
@@ -481,4 +475,58 @@ export class BedrockCodec {
       );
     }
   }
+}
+
+
+const RESOURCE_PACK_STATUS: Record<string, number> = {
+  refused: 1,
+  cancel: 1,
+  send_packs: 2,
+  downloading: 2,
+  have_all_packs: 3,
+  downloading_finished: 3,
+  completed: 4,
+  resource_pack_stack_finished: 4,
+};
+
+/**
+ * Format filaire vérifié (gophertunnel, docs Mojang 1.26.60) : un octet de
+ * statut (1 Cancel, 2 Downloading, 3 DownloadingFinished,
+ * 4 ResourcePackStackFinished), puis le nombre de packs en uint16 LE et
+ * chaque identifiant en chaîne préfixée varuint. Le schéma protodef
+ * embarqué décalait le statut et ajoutait un nom en chaîne que le serveur
+ * lisait comme un compteur énorme : packet_violation_warning.
+ */
+export function encodeResourcePackClientResponse(params: Record<string, any>): Uint8Array {
+  const raw = params.response_status ?? params.response_status_name ?? 'have_all_packs';
+  const status = typeof raw === 'number' ? raw : RESOURCE_PACK_STATUS[String(raw).toLowerCase()];
+  if (status === undefined) {
+    throw new Error(`statut de resource pack inconnu : ${String(raw)} (attendu have_all_packs ou completed)`);
+  }
+  const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
+  const parts: Uint8Array[] = [new Uint8Array([0x08, status, ids.length & 0xff, (ids.length >> 8) & 0xff])];
+  for (const id of ids) {
+    const bytes = new TextEncoder().encode(id);
+    parts.push(encodeVarUint(bytes.length), bytes);
+  }
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function encodeVarUint(value: number): Uint8Array {
+  const bytes: number[] = [];
+  let rest = value >>> 0;
+  do {
+    let byte = rest & 0x7f;
+    rest >>>= 7;
+    if (rest > 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (rest > 0);
+  return new Uint8Array(bytes);
 }
