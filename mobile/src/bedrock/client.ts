@@ -452,7 +452,9 @@ export class BedrockClient {
     this.version = version || this.codec.version;
     // NetherNet transporte le lot Bedrock sans l'enveloppe `0xFE` de RakNet.
     this.framing = new BedrockFraming({
-      compressorInHeader: protocolVersion >= 649,
+      // Sur NetherNet, pas d'octet de compresseur : le serveur le lirait
+      // comme une longueur de paquet et répondrait packet_violation_warning.
+      compressorInHeader: transport !== 'nethernet' && protocolVersion >= 649,
       batchHeader: transport !== 'nethernet',
     });
 
@@ -1448,7 +1450,13 @@ export class BedrockClient {
         if (this.settingsReceived) return; // doublon : ne pas renvoyer un second login
         this.settingsReceived = true;
         const params = decoded.params;
-        this.framing!.setCompression(params.compression_threshold ?? 512, params.compression_algorithm ?? 'deflate');
+        this.onLog(
+          `network_settings · seuil=${params.compression_threshold} algorithme=${params.compression_algorithm}`,
+        );
+        this.framing!.setCompression(
+          params.compression_threshold ?? 512,
+          this.transport === 'nethernet' ? 'none' : (params.compression_algorithm ?? 'deflate'),
+        );
         this.sendLogin();
         return;
       }
@@ -1508,6 +1516,15 @@ export class BedrockClient {
       }
       case 'update_block': {
         this.emit({ type: 'block', position: decoded.params.position, block: Number(decoded.params.block_runtime_id) });
+        return;
+      }
+      case 'packet_violation_warning': {
+        // Le serveur dit exactement ce qui cloche dans notre paquet : sans
+        // cette ligne, la fermeture qui suit reste muette.
+        const params = decoded.params;
+        this.onLog(
+          `violation de paquet · type=${params.violation_type} gravité=${params.severity} paquet=${params.packet_id} raison=« ${params.reason} »`,
+        );
         return;
       }
       case 'disconnect': {

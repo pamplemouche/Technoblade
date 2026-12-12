@@ -243,6 +243,8 @@ export class BedrockFraming {
 
     if (this.compressionReady) {
       if (body.length === 0) return [];
+      // NetherNet : ni marqueur ni compression, le lot est lu tel quel.
+      if (!this.compressorInHeader && this.algorithm === 'none') return readVarInts(body);
       // Après 0x8F, le premier octet est l'algorithme, même si le protocole
       // annoncé est plus ancien que le schéma embarqué.
       const header = body[0];
