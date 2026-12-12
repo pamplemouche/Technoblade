@@ -1571,6 +1571,9 @@ export class BedrockClient {
 
   private sendLogin(): void {
     const login = buildLoginPacket(this.loginOptions!);
+    this.onLog(
+      `login · protocole=${login.protocol_version} chaîne=${this.loginOptions!.chain?.length ?? 0} jeton=${this.loginOptions!.multiplayerToken ? 'oui' : 'non'} adresse=${this.loginOptions!.serverAddress}`,
+    );
     this.setStatus('login_sent');
     this.send('login', login);
   }

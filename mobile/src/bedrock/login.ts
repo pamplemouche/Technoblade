@@ -163,7 +163,9 @@ export function buildLoginPacket(options: LoginOptions): LoginPacket {
   const encodedChain = usesNewIdentityFields(options.protocolVersion)
     ? JSON.stringify({
         Certificate: JSON.stringify({ chain }),
-        AuthenticationType: options.chain && options.chain.length > 0 ? 0 : 2,
+        // 1 = Xbox Live (chaîne Mojang), 2 = auto-signé. 0 n'existe pas :
+        // le Realm fermait le canal sans répondre.
+        AuthenticationType: options.chain && options.chain.length > 0 ? 1 : 2,
         Token: options.multiplayerToken ?? '',
       })
     : JSON.stringify({ chain });
