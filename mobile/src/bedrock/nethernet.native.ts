@@ -123,6 +123,7 @@ export class NetherNetClient implements NetherNetTransport {
     );
     this.watchIceErrors(pc);
     this.wireChannel(reliable);
+    this.wireChannel(unreliable);
     unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (HTTP) · ${channelInfo(unreliable)}`);
     unreliable.onclose = (event: any) =>
       this.log(`UnreliableDataChannel.onclose (HTTP) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
@@ -371,7 +372,8 @@ export class NetherNetClient implements NetherNetTransport {
       this.log(`DataChannels créés · ${channelInfo(reliable)} | ${channelInfo(unreliable)}`);
       this.watchIceErrors(pc);
       this.wireChannel(reliable);
-      unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (services) · ${channelInfo(unreliable)}`);
+      this.wireChannel(unreliable);
+    unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (services) · ${channelInfo(unreliable)}`);
       unreliable.onclose = (event: any) =>
         this.log(`UnreliableDataChannel.onclose (services) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
       unreliable.onerror = (event: any) =>

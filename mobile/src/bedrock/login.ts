@@ -47,7 +47,7 @@ export interface LoginOptions {
   multiplayerToken?: string;
 }
 
-const TITLE_ID = '89692877';
+const TITLE_ID = '896928775';
 
 /**
  * Le protocole suffit à fixer `GameVersion` : un Realm 1.26.70 annonce 2259,
@@ -81,8 +81,8 @@ export function deviceIdFor(deviceOS?: number): string {
     case 7: // Win32
     case 8: // Win10
       return randomHex(16);
-    case 2: // iOS
-      return randomHex(16, true);
+    case 2: // iOS : identifierForVendor, UUID majuscule avec tirets
+      return randomUuid().toUpperCase();
     case 11: // Orbis
       return randomUuid();
     case 13: // Xbox
@@ -117,28 +117,47 @@ export function buildIdentityChain(options: LoginOptions): string {
   );
 }
 
+function playFabIdFromToken(token: string | undefined): string {
+  if (token) {
+    try {
+      const mid = decodeJwt(token).payload.mid;
+      if (typeof mid === 'string' && mid.length > 0) return mid;
+    } catch {
+      // jeton illisible : repli ci-dessous
+    }
+  }
+  return randomUuid().replace(/-/g, '').slice(0, 16).toLowerCase();
+}
+
 export function buildUserChain(options: LoginOptions): string {
   const { keys, profile } = options;
+  const deviceOS = options.deviceOS ?? 7;
+  const authenticated = Boolean(options.chain && options.chain.length > 0);
   const payload: Record<string, unknown> = {
     ...(skinData as Record<string, unknown>),
     ClientRandomId: Date.now() || 1,
-    CurrentInputMode: 1,
-    DefaultInputMode: 1,
+    // Cohérence plateforme : tactile + Pocket sur mobile, souris + Classic sinon.
+    CurrentInputMode: deviceOS === 1 || deviceOS === 2 ? 2 : 1,
+    DefaultInputMode: deviceOS === 1 || deviceOS === 2 ? 2 : 1,
     DeviceId: deviceIdFor(options.deviceOS),
-    DeviceModel: 'Technoblade Mobile',
-    DeviceOS: options.deviceOS ?? 7, // 7 = Windows : valeur neutre pour un client maison
+    DeviceModel: deviceOS === 2 ? 'iPhone14,5' : deviceOS === 1 ? 'SM-S918B' : 'System Product Name',
+    DeviceOS: deviceOS,
     GameVersion: gameVersionFor(options.protocolVersion, options.version),
     GuiScale: -1,
     LanguageCode: options.language ?? 'fr_FR',
     GraphicsMode: 1,
     PlatformOfflineId: '',
-    PlatformOnlineId: '',
-    PlayFabId: randomUuid().replace(/-/g, '').slice(0, 16).toLowerCase(),
+    // En auth Xbox complète, le XUID voyage ici aussi ; vide serait incohérent.
+    PlatformOnlineId: authenticated ? String(profile.xuid ?? '') : '',
+    // Le vrai PlayFabId est le claim `mid` du jeton multiplayer : un ID
+    // inventé contredit le jeton que le Realm vérifie en parallèle.
+    PlayFabId: playFabIdFromToken(options.multiplayerToken),
     SelfSignedId: randomUuid(),
     ServerAddress: options.serverAddress,
-    ThirdPartyName: profile.name,
+    // En auth Full, le nom garanti vient de extraData.displayName.
+    ThirdPartyName: authenticated ? '' : profile.name,
     ThirdPartyNameOnly: false,
-    UIProfile: 0,
+    UIProfile: deviceOS === 1 || deviceOS === 2 ? 1 : 0,
     IsEditorMode: false,
     TrustedSkin: false,
     OverrideSkin: false,
@@ -148,9 +167,9 @@ export function buildUserChain(options: LoginOptions): string {
     payload.FilterProfanity = false;
     payload.ClientIsEditorCapable = false;
     payload.ClientEditorConnectionIntent = 0;
-    payload.MaxViewDistance = 0;
-    payload.MemoryTier = 0;
-    payload.PlatformType = 0;
+    payload.MaxViewDistance = 16;
+    payload.MemoryTier = 3;
+    payload.PlatformType = deviceOS === 1 || deviceOS === 2 ? 1 : 0;
   }
 
   return signJwt(payload, keys.privateKey, keys.publicKeyDer, {

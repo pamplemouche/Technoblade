@@ -179,14 +179,13 @@ describe('trame Bedrock 0xFE', () => {
   });
 });
 
-describe('lot NetherNet sans marqueur de compression', () => {
-  it('encode et décode le login tel quel après network_settings', () => {
-    const framing = new BedrockFraming({ compressorInHeader: false, batchHeader: false });
-    framing.setCompression(256, 'none');
+describe('lot NetherNet avec marqueur de compression', () => {
+  it('préfixe le marqueur 0xFF sous le seuil, sans en-tête 0xFE', () => {
+    const framing = new BedrockFraming({ compressorInHeader: true, batchHeader: false });
+    framing.setCompression(256, 'deflate');
     const packet = new Uint8Array([0xc1, 0x01, 0x02, 0x03]);
     const wire = framing.encode(packet);
-    // Aucun octet 0xFF/0x00 devant : le premier octet est la longueur du paquet.
-    expect(wire[0]).toBe(packet.length);
+    expect(wire[0]).toBe(0xff);
     expect(framing.decode(wire)).toEqual([packet]);
   });
 });
