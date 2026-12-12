@@ -73,16 +73,22 @@ describe('codec Bedrock', () => {
     expect(schemaForProtocol(2259).protocolVersion).toBe(2259);
   });
 
-  it('encode resource_pack_client_response avec le schéma 1.26.60', () => {
+  it('encode resource_pack_client_response au format filaire réel', () => {
     const modern = new BedrockCodec(schemaForProtocol(2225));
-    const packet = modern.encode('resource_pack_client_response', {
-      response_status: 'have_all_packs',
-      resourcepackids: [],
-    });
-    expect(modern.decode(packet)).toMatchObject({
-      name: 'resource_pack_client_response',
-      params: { response_status: 'have_all_packs', response_status_name: 'have_all_packs' },
-    });
+    // Octet de statut + compteur uint16 LE, sans nom en chaîne : c'est ce
+    // que le Realm lit, l'ancien encodage déclenchait une violation.
+    expect(
+      Array.from(modern.encode('resource_pack_client_response', {
+        response_status: 'have_all_packs',
+        resourcepackids: [],
+      })),
+    ).toEqual([0x08, 3, 0, 0]);
+    expect(
+      Array.from(modern.encode('resource_pack_client_response', {
+        response_status: 'completed',
+        resourcepackids: [],
+      })),
+    ).toEqual([0x08, 4, 0, 0]);
   });
 
   it('encode et relit une discussion', () => {
