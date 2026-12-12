@@ -154,8 +154,9 @@ export function buildUserChain(options: LoginOptions): string {
     PlayFabId: playFabIdFromToken(options.multiplayerToken),
     SelfSignedId: randomUuid(),
     ServerAddress: options.serverAddress,
-    // En auth Full, le nom garanti vient de extraData.displayName.
-    ThirdPartyName: authenticated ? '' : profile.name,
+    // Depuis 1.26.10 l'identité voyage dans le Token : le nom n'a plus
+    // d'autre endroit où aller que ThirdPartyName (@jsprismarine/auth).
+    ThirdPartyName: profile.name,
     ThirdPartyNameOnly: false,
     UIProfile: deviceOS === 1 || deviceOS === 2 ? 1 : 0,
     IsEditorMode: false,

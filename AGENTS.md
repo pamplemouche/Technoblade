@@ -94,6 +94,14 @@ du client natif — le corriger dans `mobile/src/bedrock`.
 - **DataView** : toujours `new DataView(u8.buffer, u8.byteOffset, u8.byteLength)`
   (jamais le buffer poolé entier) ; `ByteReader` et les lots ont des bornes
   explicites, et les erreurs de paquet donnent ID, offsets et 16 octets hex.
+- **Framing vérifié par la doc** (minecraft.wiki protocole, @jsprismarine
+  BatchCodec/auth, gophertunnel login) : après `network_settings`, chaque lot
+  porte l'octet d'algorithme (0x00 deflate brut, 0x01 snappy, 0xFF non
+  compressé), **y compris sur NetherNet** ; seuls le `0xFE` RakNet et le
+  chiffrement applicatif disparaissent sur NetherNet (DTLS). `AuthenticationType`
+  0=Full, 1=Guest, 2=auto-signé. `SkinData` = RGBA brut (64×64×4), jamais un
+  PNG. `PlayFabId` = claim `mid` du jeton multiplayer. Depuis 1.26.10
+  l'identité voyage dans le `Token`, donc `ThirdPartyName` porte le gamertag.
 - **NetherNet** (`nethernet.native.ts`, `react-native-webrtc`) : deux data
   channels `ReliableDataChannel` / `UnreliableDataChannel`, en-tête de 1 octet =
   nombre de fragments restants. L'offre porte `a=identity` (JWT multiplayer +
