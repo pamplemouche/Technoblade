@@ -11,6 +11,7 @@ import { bedrockLive } from '../bedrock/live';
 import { KeyPair, generateKeyPair } from '../bedrock/crypto';
 import { Profile } from '../bedrock/login';
 import { parseEndpoint } from '../bedrock/ping';
+import { MAX_CONNECT_ATTEMPTS, isRetryableConnectError, retryDelayMs } from '../bedrock/retry';
 import { randomUuid } from '../bedrock/uuid';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
@@ -211,6 +212,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       );
     };
     try {
+      for (let attempt = 1; attempt <= MAX_CONNECT_ATTEMPTS; attempt += 1) {
       const fresh = await accountStore.fresh();
       const join = await realms.join(fresh, realm, {
         onStatus: setRealmStatus,
@@ -228,7 +230,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         if (!identity.servicesToken || !identity.multiplayerToken) {
           throw new RealmsError('address', 'Jeton NetherNet incomplet : reconnectez le compte Microsoft.');
         }
-        await openSession(
+        const outcome = await openSession(
           join.networkId,
           0,
           realm.name,
@@ -242,13 +244,21 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           'realm',
           joinLogs,
         );
+        if (outcome.ok) return;
+        if (attempt < MAX_CONNECT_ATTEMPTS && isRetryableConnectError(outcome.message ?? '')) {
+          reportJoinLog(
+            `Canal fermé avant l’entrée en jeu : nouvel essai ${attempt + 1}/${MAX_CONNECT_ATTEMPTS}…`,
+          );
+          await new Promise((done) => setTimeout(done, retryDelayMs(attempt)));
+          continue;
+        }
         return;
       }
       const endpoint = parseEndpoint(join.address ?? '');
       // Identité complète même en DEFAULT : le login moderne (>= 800) exige le
       // jeton multiplayer, et un repli NetherNet reste possible si RakNet échoue.
       const identity = await identityFor(fresh, true);
-      await openSession(
+      const outcome = await openSession(
         endpoint.host,
         endpoint.port,
         realm.name,
@@ -258,6 +268,16 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
         'realm',
         joinLogs,
       );
+      if (outcome.ok) return;
+      if (attempt < MAX_CONNECT_ATTEMPTS && isRetryableConnectError(outcome.message ?? '')) {
+        reportJoinLog(
+          `Connexion fermée avant l’entrée en jeu : nouvel essai ${attempt + 1}/${MAX_CONNECT_ATTEMPTS}…`,
+        );
+        await new Promise((done) => setTimeout(done, retryDelayMs(attempt)));
+        continue;
+      }
+      return;
+      }
     } catch (failure) {
       const message =
         failure instanceof RealmsError || failure instanceof AuthError
@@ -298,8 +318,10 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       else setSessionError(message);
     };
     if (Platform.OS === 'web') {
-      reportError('Le navigateur ne peut pas ouvrir de socket UDP. Utilisez l’app iOS ou Android pour rejoindre un Realm ou un serveur Bedrock.');
-      return;
+      const message =
+        'Le navigateur ne peut pas ouvrir de socket UDP. Utilisez l’app iOS ou Android pour rejoindre un Realm ou un serveur Bedrock.';
+      reportError(message);
+      return { ok: false, message };
     }
     sessionClient.current?.close('session remplacée');
     sessionClient.current = null;
@@ -359,6 +381,12 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
 
     const client = new BedrockClient();
     bedrockLive.attach(client);
+    // Issue de la tentative : spawn (entrée en jeu) ou première erreur.
+    // C'est elle qui décide d'un éventuel nouvel essai automatique.
+    let settle: (outcome: { ok: boolean; message?: string }) => void = () => undefined;
+    const outcome = new Promise<{ ok: boolean; message?: string }>((resolve) => {
+      settle = resolve;
+    });
     client.onStatus = (status: BedrockStatus, detail?: string) => {
       state.status = status;
       if (detail !== undefined) state.detail = detail;
@@ -366,6 +394,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       publish();
     };
     client.onSpawn = (spawn: SpawnState) => {
+      settle({ ok: true });
       state.spawn = spawn;
       publish();
       // L'agent attend le spawn : sa position avant `start_game` est fictive.
@@ -388,6 +417,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       publish();
     };
     client.onError = (failure: Error) => {
+      settle({ ok: false, message: failure.message });
       sessionAgent.current?.stop();
       sessionAgent.current = null;
       state.autonomy = false;
@@ -398,6 +428,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       publish();
     };
     client.onDisconnect = (message: string) => {
+      settle({ ok: false, message });
       sessionAgent.current?.stop();
       sessionAgent.current = null;
       state.autonomy = false;
@@ -469,7 +500,9 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.detail = failure instanceof Error ? failure.message : 'connexion impossible';
       publish();
       reportError(state.detail);
+      settle({ ok: false, message: state.detail });
     }
+    return outcome;
   };
 
   const openManualServer = async () => {
@@ -480,25 +513,36 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       setServerError('Adresse attendue au format hôte:port (ex. 192.168.1.20:19132)');
       return;
     }
-    let identity: Identity | undefined;
-    let identityError: string | undefined;
-    if (account) {
-      try {
-        const fresh = await accountStore.fresh();
-        identity = await identityFor(fresh, true);
-      } catch (failure) {
-        identityError = failure instanceof Error ? failure.message : 'identité NetherNet indisponible';
+    for (let attempt = 1; attempt <= MAX_CONNECT_ATTEMPTS; attempt += 1) {
+      let identity: Identity | undefined;
+      let identityError: string | undefined;
+      if (account) {
+        try {
+          const fresh = await accountStore.fresh();
+          identity = await identityFor(fresh, true);
+        } catch (failure) {
+          identityError = failure instanceof Error ? failure.message : 'identité NetherNet indisponible';
+        }
       }
+      const outcome = await openSession(
+        endpoint.host,
+        endpoint.port,
+        `${endpoint.host}:${endpoint.port}`,
+        identity,
+        identityError ? `NetherNet indisponible : ${identityError}` : undefined,
+        undefined,
+        'server',
+      );
+      if (outcome.ok) return;
+      if (attempt < MAX_CONNECT_ATTEMPTS && isRetryableConnectError(outcome.message ?? '')) {
+        setServerError(
+          `Canal fermé avant l’entrée en jeu : nouvel essai ${attempt + 1}/${MAX_CONNECT_ATTEMPTS}…`,
+        );
+        await new Promise((done) => setTimeout(done, retryDelayMs(attempt)));
+        continue;
+      }
+      return;
     }
-    await openSession(
-      endpoint.host,
-      endpoint.port,
-      `${endpoint.host}:${endpoint.port}`,
-      identity,
-      identityError ? `NetherNet indisponible : ${identityError}` : undefined,
-      undefined,
-      'server',
-    );
   };
 
   const reportChatError = (message: string) => {
