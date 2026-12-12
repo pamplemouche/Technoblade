@@ -273,6 +273,9 @@ export class BedrockClient {
   onChat: (message: string) => void = () => undefined;
   /** Erreur locale non fatale (ex. envoi de chat refusé), à afficher au journal. */
   onLog: (message: string) => void = () => undefined;
+  private packetsSent = 0;
+  private packetsReceived = 0;
+  private lastPackets: string[] = [];
   onError: (error: Error) => void = () => undefined;
   onDisconnect: (message: string) => void = () => undefined;
   onSpawn: (spawn: SpawnState) => void = () => undefined;
@@ -456,9 +459,11 @@ export class BedrockClient {
     const keys = options.keys ?? generateKeyPair();
     // Un Realm NetherNet attend une URL dans `ClientData.ServerAddress` ;
     // RakNet attend le couple hôte:port classique.
+    // Le client officiel répète le port dans l'adresse NetherNet du login
+    // (`https://hôte:port:port`) ; les Realms comparent cette chaîne.
     const loginAddress =
       transport === 'nethernet' && !/^https?:\/\//i.test(host)
-        ? `https://${host}:${port}`
+        ? `https://${host}:${port}:${port}`
         : `${host}:${port}`;
     this.loginOptions = {
       profile: options.profile,
@@ -478,6 +483,9 @@ export class BedrockClient {
       nether.onGamePacket = (payload) => this.handlePayload(payload);
       nether.onLog = (message) => this.onLog(message);
       nether.onClose = (reason) => {
+        this.onLog(
+          `NetherNet · fermeture à l'état « ${this.status} » · ${this.packetsSent} paquet(s) envoyé(s), ${this.packetsReceived} reçu(s) · derniers : ${this.lastPackets.join(', ') || 'aucun'}`,
+        );
         // Le journal doit porter la cause même quand `onError` est le seul
         // chemin visible dans la carte Session.
         const detail = reason.replace(/^NetherNet\s*:\s*/i, '');
@@ -1408,6 +1416,8 @@ export class BedrockClient {
       this.fail(new Error(`paquet illisible : ${message}`));
       return;
     }
+    this.packetsReceived += 1;
+    this.lastPackets = [...this.lastPackets, `←${decoded.name}`].slice(-6);
     this.tracePacket('←', decoded.name, packet);
     this.dispatchPacket(decoded);
   }
@@ -1553,6 +1563,8 @@ export class BedrockClient {
       throw new Error('client Bedrock non démarré');
     }
     const packet = this.codec.encode(name, params);
+    this.packetsSent += 1;
+    this.lastPackets = [...this.lastPackets, `→${name}`].slice(-6);
     this.tracePacket('→', name, packet);
     const framed = this.framing.encode(packet);
     if (this.transport === 'nethernet') this.nether?.send(framed);

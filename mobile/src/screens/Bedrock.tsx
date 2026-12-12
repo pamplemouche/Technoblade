@@ -207,7 +207,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       joinLogs.push(line);
       setSession((current) =>
         current && current.realm === realm.name
-          ? { ...current, journal: [line, ...current.journal].slice(0, 12) }
+          ? { ...current, journal: [line, ...current.journal].slice(0, 60) }
           : current,
       );
     };
@@ -292,7 +292,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
               ...current,
               status: 'error',
               detail: message,
-              journal: [`erreur · ${message}`, ...current.journal].slice(0, 12),
+              journal: [`erreur · ${message}`, ...current.journal].slice(0, 60),
             }
           : current,
       );
@@ -368,7 +368,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
           client,
           onLog: (entry) => {
             if (entry.kind === 'info') return;
-            state.journal = [`${entry.kind} · ${entry.text}`, ...state.journal].slice(0, 12);
+            state.journal = [`${entry.kind} · ${entry.text}`, ...state.journal].slice(0, 60);
             publish();
           },
         };
@@ -413,7 +413,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       sessionAgent.current?.hear(message);
     };
     client.onLog = (message: string) => {
-      state.journal = [message, ...state.journal].slice(0, 12);
+      state.journal = [message, ...state.journal].slice(0, 60);
       publish();
     };
     client.onError = (failure: Error) => {
@@ -423,7 +423,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'error';
       state.detail = failure.message;
-      state.journal = [`erreur · ${failure.message}`, ...state.journal].slice(0, 12);
+      state.journal = [`erreur · ${failure.message}`, ...state.journal].slice(0, 60);
       if (origin === 'server') setServerError(failure.message);
       publish();
     };
@@ -434,7 +434,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       state.autonomy = false;
       state.status = 'closed';
       state.detail = message;
-      state.journal = [`fermeture · ${message}`, ...state.journal].slice(0, 12);
+      state.journal = [`fermeture · ${message}`, ...state.journal].slice(0, 60);
       if (origin === 'server') setServerError(message);
       publish();
     };
@@ -549,7 +549,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     const line = `chat · ${message}`;
     setSessionError(message);
     setSession((current) =>
-      current ? { ...current, journal: [line, ...current.journal].slice(0, 12) } : current
+      current ? { ...current, journal: [line, ...current.journal].slice(0, 60) } : current
     );
   };
 
@@ -584,7 +584,7 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
     agent.hear(order);
     setSession((current) =>
       current
-        ? { ...current, autonomy: false, journal: [`ordre · ${order}`, ...current.journal].slice(0, 12) }
+        ? { ...current, autonomy: false, journal: [`ordre · ${order}`, ...current.journal].slice(0, 60) }
         : current
     );
     setOrderDraft('');
