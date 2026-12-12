@@ -1,7 +1,7 @@
 import { p384 } from '@noble/curves/nist.js';
 import { describe, expect, it } from 'vitest';
 import { base64Decode, base64UrlDecode, base64UrlEncode, generateKeyPair, signJwt } from '../src/bedrock/crypto';
-import { buildLoginPacket } from '../src/bedrock/login';
+import { buildLoginPacket, describeLoginForLog } from '../src/bedrock/login';
 import {
   attachIdentity,
   extractFingerprints,
@@ -109,7 +109,7 @@ describe('login NetherNet', () => {
       multiplayerToken: 'multiplayer-token',
     });
     const identity = JSON.parse(packet.tokens.identity);
-    expect(identity.AuthenticationType).toBe(1);
+    expect(identity.AuthenticationType).toBe(0);
     expect(identity.Token).toBe('multiplayer-token');
     expect(JSON.parse(identity.Certificate).chain).toEqual(['signed-chain']);
   });
@@ -126,6 +126,52 @@ describe('login NetherNet', () => {
     const identity = JSON.parse(packet.tokens.identity);
     expect(identity.AuthenticationType).toBe(2);
     expect(identity.Token).toBe('');
+  });
+  it('journalise la cohérence chaîne/jeton sans secret', () => {
+    const keys = generateKeyPair();
+    const chainToken = signJwt(
+      {
+        extraData: { displayName: 'Blade', identity: '00000000-0000-4000-8000-000000000000', XUID: '42' },
+        identityPublicKey: keys.publicKeyDer,
+      },
+      keys.privateKey,
+      keys.publicKeyDer,
+    );
+    const multiplayerToken = signJwt({ cpk: jwk(keys) }, keys.privateKey, keys.publicKeyDer, {
+      issuer: 'test',
+    });
+    const line = describeLoginForLog({
+      profile: { name: 'Blade', uuid: '00000000-0000-4000-8000-000000000000', xuid: '42' },
+      keys,
+      protocolVersion: 2259,
+      version: '1.26.70',
+      serverAddress: 'https://123456:0:0',
+      deviceOS: 2,
+      chain: [chainToken],
+      multiplayerToken,
+    });
+    expect(line).toContain('authType=0');
+    expect(line).toContain('chaîne=notre-clé:oui');
+    expect(line).toContain('xuid=profil:oui');
+    expect(line).toContain('cpk=JWK(P-384) cpk=notre-clé:oui');
+    expect(line).not.toContain(multiplayerToken);
+    expect(line).not.toContain(keys.publicKeyDer);
+  });
+
+  it('signale un cpk qui ne porte pas notre clé', () => {
+    const keys = generateKeyPair();
+    const other = generateKeyPair();
+    const multiplayerToken = signJwt({ cpk: jwk(other) }, other.privateKey, other.publicKeyDer);
+    const line = describeLoginForLog({
+      profile: { name: 'Blade', uuid: '00000000-0000-4000-8000-000000000000', xuid: '42' },
+      keys,
+      protocolVersion: 2259,
+      version: '1.26.70',
+      serverAddress: 'https://123456:0:0',
+      chain: [],
+      multiplayerToken,
+    });
+    expect(line).toContain('cpk=notre-clé:NON');
   });
 });
 

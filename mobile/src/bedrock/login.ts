@@ -8,7 +8,16 @@
  */
 
 import skinData from '../../assets/bedrock/skin.json';
-import { KeyPair, base64Decode, base64Encode, deriveSessionKeys, signJwt, verifyJwtSignature } from './crypto';
+import {
+  KeyPair,
+  base64Decode,
+  base64Encode,
+  base64UrlDecode,
+  decodeJwt,
+  deriveSessionKeys,
+  signJwt,
+  verifyJwtSignature,
+} from './crypto';
 import { normalizeUuid, randomUuid } from './uuid';
 
 export interface Profile {
@@ -163,14 +172,86 @@ export function buildLoginPacket(options: LoginOptions): LoginPacket {
   const encodedChain = usesNewIdentityFields(options.protocolVersion)
     ? JSON.stringify({
         Certificate: JSON.stringify({ chain }),
-        // 1 = Xbox Live (chaîne Mojang), 2 = auto-signé. 0 n'existe pas :
-        // le Realm fermait le canal sans répondre.
-        AuthenticationType: options.chain && options.chain.length > 0 ? 1 : 2,
+        // 0 = Full (compte Xbox Live garanti par les services Minecraft),
+        // 1 = Guest (invité écran partagé), 2 = auto-signé.
+        AuthenticationType: options.chain && options.chain.length > 0 ? 0 : 2,
         Token: options.multiplayerToken ?? '',
       })
     : JSON.stringify({ chain });
 
   return { protocol_version: options.protocolVersion, tokens: { identity: encodedChain, client } };
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+/** Décrit le `cpk` du jeton multiplayer sans jamais journaliser le jeton. */
+function describeCpk(token: string | undefined, keys: KeyPair): string {
+  if (!token) return 'cpk=absent';
+  try {
+    const cpk = decodeJwt(token).payload.cpk;
+    if (typeof cpk === 'string' && cpk.length > 0) {
+      const der = base64Decode(cpk);
+      const raw = der.length >= 97 ? der.subarray(der.length - 97) : der;
+      return `cpk=chaîne(${der.length}o) cpk=notre-clé:${sameBytes(raw, keys.publicKey) ? 'oui' : 'NON'}`;
+    }
+    if (cpk && typeof cpk === 'object') {
+      const jwk = cpk as { crv?: string; x?: string; y?: string };
+      const matches =
+        typeof jwk.x === 'string' &&
+        typeof jwk.y === 'string' &&
+        sameBytes(base64UrlDecode(jwk.x), keys.publicKey.subarray(1, 49)) &&
+        sameBytes(base64UrlDecode(jwk.y), keys.publicKey.subarray(49));
+      return `cpk=JWK(${jwk.crv ?? '?'}) cpk=notre-clé:${matches ? 'oui' : 'NON'}`;
+    }
+    return 'cpk=absent-du-jeton';
+  } catch {
+    return 'cpk=illisible';
+  }
+}
+
+/**
+ * Ligne de journal du login, sans secret : elle doit permettre de trancher
+ * entre un jeton incohérent avec la chaîne, une chaîne qui ne porte pas
+ * notre clé, un XUID divergent et une adresse inattendue, quand un Realm
+ * ferme le canal sans répondre.
+ */
+export function describeLoginForLog(options: LoginOptions): string {
+  const chain = options.chain ?? [];
+  let chainState = 'chaîne=auto-signée';
+  if (chain.length > 0) {
+    try {
+      const decoded = chain.map((token) => decodeJwt(token));
+      const extra = decoded.find((token) => token.payload.extraData)?.payload.extraData;
+      const carriesKey = decoded.some(
+        (token) => String(token.payload.identityPublicKey ?? '') === options.keys.publicKeyDer,
+      );
+      const xuidMatches = extra ? String(extra.XUID ?? '') === String(options.profile.xuid ?? '') : false;
+      chainState =
+        `chaîne=${chain.length} extraData=${extra ? 'oui' : 'NON'} ` +
+        `chaîne=notre-clé:${carriesKey ? 'oui' : 'NON'} xuid=profil:${xuidMatches ? 'oui' : 'NON'}`;
+    } catch {
+      chainState = `chaîne=${chain.length} illisible`;
+    }
+  }
+  let tokenState = 'jeton=non';
+  if (options.multiplayerToken) {
+    try {
+      const payload = decodeJwt(options.multiplayerToken).payload;
+      const remaining =
+        typeof payload.exp === 'number' ? `${Math.round((payload.exp - Date.now() / 1000) / 60)}min` : '?';
+      tokenState = `jeton=oui exp=${remaining} iss=${payload.iss ? 'oui' : 'non'} ${describeCpk(options.multiplayerToken, options.keys)}`;
+    } catch {
+      tokenState = 'jeton=illisible';
+    }
+  }
+  const authType = usesNewIdentityFields(options.protocolVersion) ? (chain.length > 0 ? 0 : 2) : 'ancien';
+  return (
+    `login · protocole=${options.protocolVersion} authType=${authType} ${chainState} ${tokenState} ` +
+    `deviceOS=${options.deviceOS ?? 7} version=${gameVersionFor(options.protocolVersion, options.version)} ` +
+    `adresse=${options.serverAddress}`
+  );
 }
 
 export interface ServerHandshake {
