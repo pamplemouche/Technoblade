@@ -452,9 +452,10 @@ export class BedrockClient {
     this.version = version || this.codec.version;
     // NetherNet transporte le lot Bedrock sans l'enveloppe `0xFE` de RakNet.
     this.framing = new BedrockFraming({
-      // Sur NetherNet, pas d'octet de compresseur : le serveur le lirait
-      // comme une longueur de paquet et répondrait packet_violation_warning.
-      compressorInHeader: transport !== 'nethernet' && protocolVersion >= 649,
+      // Le marqueur de compression existe aussi sur NetherNet (seuls le
+      // 0xFE RakNet et le chiffrement applicatif disparaissent) : sans lui,
+      // le serveur lit la longueur du lot comme un algorithme et coupe.
+      compressorInHeader: protocolVersion >= 649,
       batchHeader: transport !== 'nethernet',
     });
 
@@ -1455,7 +1456,7 @@ export class BedrockClient {
         );
         this.framing!.setCompression(
           params.compression_threshold ?? 512,
-          this.transport === 'nethernet' ? 'none' : (params.compression_algorithm ?? 'deflate'),
+          params.compression_algorithm ?? 'deflate',
         );
         this.sendLogin();
         return;
@@ -1464,8 +1465,12 @@ export class BedrockClient {
         if (this.handshakeReceived) return; // un second handshake casserait les compteurs de chiffrement
         this.handshakeReceived = true;
         const handshake = acceptServerHandshake(decoded.params.token, this.loginOptions!.keys);
-        this.cipher = createCipher(handshake.secretKey, handshake.iv);
-        this.framing!.enableEncryption(handshake.secretKey, handshake.iv, this.cipher);
+        // Sur NetherNet, DTLS protège déjà le canal : pas de chiffrement
+        // applicatif, la réponse part en clair comme celle du client officiel.
+        if (this.transport !== 'nethernet') {
+          this.cipher = createCipher(handshake.secretKey, handshake.iv);
+          this.framing!.enableEncryption(handshake.secretKey, handshake.iv, this.cipher);
+        }
         this.setStatus('encrypted');
         this.send('client_to_server_handshake', {});
         return;

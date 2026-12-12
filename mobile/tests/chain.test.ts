@@ -251,6 +251,26 @@ describe('login avec une chaîne signée', () => {
     expect(clientData.SelfSignedId).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it('envoie SkinData en RGBA brut, pas en PNG', () => {
+    const packet = buildLoginPacket({
+      profile: { name: 'Blade', uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+      keys: generateKeyPair(),
+      protocolVersion: 2259,
+      version: '1.26.70',
+      serverAddress: 'https://123456:0:0',
+      deviceOS: 2,
+    });
+
+    const clientData = decodeJwt(packet.tokens.client).payload;
+    const skin = Buffer.from(String(clientData.SkinData), 'base64');
+    // Le serveur construit le Skin depuis ces octets : largeur × hauteur × 4,
+    // sans en-tête PNG (signature 89 50 4E 47).
+    expect(skin).toHaveLength(
+      Number(clientData.SkinImageWidth) * Number(clientData.SkinImageHeight) * 4,
+    );
+    expect([...skin.subarray(0, 4)]).not.toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
   it('génère le DeviceId au format attendu par iOS et Xbox', () => {
     const keys = generateKeyPair();
     const ios = buildLoginPacket({
@@ -270,7 +290,7 @@ describe('login avec une chaîne signée', () => {
       deviceOS: 13,
     });
 
-    expect(decodeJwt(ios.tokens.client).payload.DeviceId).toMatch(/^[0-9A-F]{32}$/);
+    expect(decodeJwt(ios.tokens.client).payload.DeviceId).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
     expect(decodeJwt(xbox.tokens.client).payload.DeviceId).toMatch(/^[A-Za-z0-9+/]{43}=$/);
   });
 });
