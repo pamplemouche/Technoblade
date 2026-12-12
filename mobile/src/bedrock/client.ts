@@ -27,7 +27,7 @@ import {
 } from './codec';
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
-import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket } from './login';
+import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket, describeLoginForLog } from './login';
 import { PACKET, RakNetClient, RakNetTimeoutError } from './raknet';
 import { NetherNetClient } from './nethernet';
 import { NetherNetIdentity } from './nethernetIdentity';
@@ -1571,9 +1571,7 @@ export class BedrockClient {
 
   private sendLogin(): void {
     const login = buildLoginPacket(this.loginOptions!);
-    this.onLog(
-      `login · protocole=${login.protocol_version} chaîne=${this.loginOptions!.chain?.length ?? 0} jeton=${this.loginOptions!.multiplayerToken ? 'oui' : 'non'} adresse=${this.loginOptions!.serverAddress}`,
-    );
+    this.onLog(describeLoginForLog(this.loginOptions!));
     this.setStatus('login_sent');
     this.send('login', login);
   }
