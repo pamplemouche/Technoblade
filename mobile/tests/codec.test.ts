@@ -53,7 +53,7 @@ describe('codec Bedrock', () => {
         response_status: 'completed',
         resourcepackids: [],
       })),
-    ).toEqual([0x08, 25, ...new TextEncoder().encode('ResourcePackStackFinished')]);
+    ).toEqual([0x08, 3]);
   });
 
   it('encode RequestNetworkSettings 0xC1 avec le protocole 2259 (0x000008d3)', () => {
@@ -82,13 +82,13 @@ describe('codec Bedrock', () => {
         response_status: 'have_all_packs',
         resourcepackids: [],
       })),
-    ).toEqual([0x08, 19, ...new TextEncoder().encode('DownloadingFinished')]);
+    ).toEqual([0x08, 2]);
     expect(
       Array.from(modern.encode('resource_pack_client_response', {
         response_status: 'completed',
         resourcepackids: [],
       })),
-    ).toEqual([0x08, 25, ...new TextEncoder().encode('ResourcePackStackFinished')]);
+    ).toEqual([0x08, 3]);
   });
 
   it('encode serverbound_loading_screen 1 et 2 au format filaire', () => {
