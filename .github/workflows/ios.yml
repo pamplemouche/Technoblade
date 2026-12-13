@@ -42,7 +42,7 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - uses: actions/setup-go@v5
-         with:
+        with:
            go-version: "1.25"
 
       - name: Cœur Go (gomobile)
