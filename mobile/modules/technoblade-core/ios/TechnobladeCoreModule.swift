@@ -9,6 +9,14 @@ public class TechnobladeCoreModule: Module {
       FacadeVersion()
     }
 
+    AsyncFunction("startLogin") { () -> String in
+      FacadeStartLogin()
+    }
+
+    AsyncFunction("connectRealmOwn") { (realmId: Int) -> String in
+      FacadeConnectRealmOwn(realmId)
+    }
+
     AsyncFunction("connectRealm") { (refreshToken: String, realmId: Int) -> String in
       FacadeConnectRealm(refreshToken, realmId)
     }
