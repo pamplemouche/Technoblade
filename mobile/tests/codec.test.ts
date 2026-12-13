@@ -45,15 +45,15 @@ describe('codec Bedrock', () => {
     expect(JSON.parse(decoded.params.tokens.identity).chain).toHaveLength(1);
   });
 
-  it('encode resource_pack_client_response avec le schéma 1.21.70', () => {
-    const packet = codec.encode('resource_pack_client_response', {
-      response_status: 'completed',
-      resourcepackids: [],
-    });
-    expect(codec.decode(packet)).toMatchObject({
-      name: 'resource_pack_client_response',
-      params: { response_status: 'completed' },
-    });
+  it('encode resource_pack_client_response au format filaire réel', () => {
+    // Statut VarUInt décalé d'un cran, pas de compteur hors Downloading :
+    // le schéma protodef ne sait pas relire ce paquet, on vérifie les octets.
+    expect(
+      Array.from(codec.encode('resource_pack_client_response', {
+        response_status: 'completed',
+        resourcepackids: [],
+      })),
+    ).toEqual([0x08, 3]);
   });
 
   it('encode RequestNetworkSettings 0xC1 avec le protocole 2259 (0x000008d3)', () => {
