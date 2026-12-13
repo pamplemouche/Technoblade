@@ -1603,6 +1603,13 @@ export class BedrockClient {
               ...cdnPacks.map((pack) => `${pack.uuid}_${pack.version}`),
             ],
           });
+          // Demandes de chunk proactives : certains serveurs attendent la
+          // première demande du client avant d'envoyer les infos du pack.
+          for (const id of wanted) {
+            try {
+              this.send('resource_pack_chunk_request', { pack_id: id, chunk_index: 0 });
+            } catch { /* schéma ancien */ }
+          }
         }
         return;
       }

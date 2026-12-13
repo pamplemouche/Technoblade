@@ -282,7 +282,10 @@ export class NetherNetClient implements NetherNetTransport {
       ws.onmessage = (event: { data: unknown }) => {
         try {
           const message = JSON.parse(String(event.data));
-          this.log(`ws ← ${summarizeMessage(message)}`);
+          // Les pongs de maintien noient le journal sans rien apprendre.
+          if (!String(message?.method ?? '').includes('Pong')) {
+            this.log(`ws ← ${summarizeMessage(message)}`);
+          }
           if (protocol === 'legacy') {
             this.handleLegacyMessage(message, ws, pending, remoteId, connectionId, failConnect);
           } else {
