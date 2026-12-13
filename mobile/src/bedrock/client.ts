@@ -262,7 +262,11 @@ export class BedrockClient {
       }
       this.packData.delete(packId);
     }
-    this.pendingPacks.delete(packId);
+    for (const key of [...this.pendingPacks.keys()]) {
+      if (key === packId || key.startsWith(`${packId}_`) || packId.startsWith(`${key}_`)) {
+        this.pendingPacks.delete(key);
+      }
+    }
     this.packChunks.delete(packId);
     if (this.pendingPacks.size === 0) {
       this.onLog('resource packs · téléchargement terminé');
@@ -1597,20 +1601,12 @@ export class BedrockClient {
             return;
           }
           this.pendingPacks = new Map(wanted.map((id) => [id, 0]));
-          // Le Realm reste muet après downloading (ids nus ou uuid_version)
-          // et rejette les chunk requests proactives : on déclare les packs
-          // possédés pour obtenir la stack, comme le client qui les a déjà.
           this.send('resource_pack_client_response', {
-            response_status: 'have_all_packs',
-            resourcepackids: [],
-          });
-          if (false) this.send('resource_pack_client_response', {
             response_status: 'send_packs',
-            // Identifiants nus dans la liste : la forme uuid_version
-            // laissait le Realm muet, sans data_info ni violation.
-            resourcepackids: packs
-              .filter((pack) => !cachedPack(`${pack.uuid}_${pack.version}`))
-              .map((pack) => String(pack.uuid)),
+            resourcepackids: [
+              ...wanted,
+              ...cdnPacks.map((pack) => `${pack.uuid}_${pack.version}`),
+            ],
           });
         }
         return;
@@ -1632,6 +1628,10 @@ export class BedrockClient {
         return;
       }
       case 'resource_pack_chunk_data': {
+        if (this.loginTimer) clearTimeout(this.loginTimer);
+        this.loginTimer = setTimeout(() => {
+          this.fail(new Error('téléchargement des resource packs sans réponse après 180 s'));
+        }, 180_000);
         const { pack_id, chunk_index, payload } = decoded.params;
         const entry = this.packData.get(String(pack_id));
         if (entry && payload) entry.chunks.set(Number(chunk_index), Uint8Array.from(payload as any));
@@ -1757,11 +1757,19 @@ export class BedrockClient {
     this.send('serverbound_loading_screen', { type, loading_screen_id: undefined });
   }
 
+  private cacheStatusSent = false;
+
   private handlePlayStatus(status: string | number): void {
     const info = playStatusInfo(status);
     this.onLog(playStatusLabel(status));
     if (info.key === 'login_success') {
       this.setStatus('logged_in');
+      if (!this.cacheStatusSent) {
+        this.cacheStatusSent = true;
+        // Séquence officielle : le client déclare son cache de blobs dès
+        // le login, avant la réponse resource packs.
+        try { this.send('client_cache_status', { enabled: false }); } catch { /* schéma ancien */ }
+      }
       return;
     }
     if (info.key === 'player_spawn') {
