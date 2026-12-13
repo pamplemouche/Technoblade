@@ -195,11 +195,34 @@ describe('client Bedrock authentifié', () => {
     client.feed('start_game', { runtime_entity_id: 7n, player_position: { x: 0, y: 0, z: 0 }, player_gamemode: 'creative', world_name: '' });
     client.feed('play_status', { status: 'player_spawn' });
 
+    // Séquence BDS/Realms vérifiée : rayon + écran de chargement dès
+    // start_game, initialisation + fermeture de l'écran à player_spawn.
+    // Sans la fermeture, le serveur ne simule pas le joueur.
     expect(client.sent).toEqual([
-      { name: 'set_local_player_as_initialized', params: { runtime_entity_id: 7n } },
-      // Sans cette demande, la plupart des serveurs n'envoient aucun chunk.
       { name: 'request_chunk_radius', params: { chunk_radius: 5, max_radius: 5 } },
+      { name: 'serverbound_loading_screen', params: { type: 1, loading_screen_id: undefined } },
+      { name: 'set_local_player_as_initialized', params: { runtime_entity_id: 7n } },
+      { name: 'serverbound_loading_screen', params: { type: 2, loading_screen_id: undefined } },
     ]);
+  });
+
+  it('répond client_ready au respawn initial, pas à la recherche ni après le spawn', () => {
+    const client = new SpyClient();
+    client.feed('start_game', { runtime_entity_id: 7n, player_position: { x: 0, y: 32769, z: 0 }, player_gamemode: 'survival', world_name: '' });
+    client.sent = [];
+    // state 0 = recherche du spawn : pas de réponse.
+    client.feed('respawn', { position: { x: 0, y: 32769, z: 0 }, state: 0, runtime_entity_id: 7n });
+    expect(client.sent).toEqual([]);
+    // state 1 = prêt, vraie position : BDS attend state 2 avant les chunks.
+    client.feed('respawn', { position: { x: 0.5, y: 64, z: 0.5 }, state: 1, runtime_entity_id: 7n });
+    expect(client.sent).toEqual([
+      { name: 'respawn', params: { position: { x: 0.5, y: 64, z: 0.5 }, state: 2, runtime_entity_id: 7n } },
+    ]);
+    // Après player_spawn, le respawn de mort suit un autre handshake.
+    client.feed('play_status', { status: 'player_spawn' });
+    client.sent = [];
+    client.feed('respawn', { position: { x: 0.5, y: 64, z: 0.5 }, state: 1, runtime_entity_id: 7n });
+    expect(client.sent).toEqual([]);
   });
 
   it('remonte la discussion et les déconnexions', () => {
