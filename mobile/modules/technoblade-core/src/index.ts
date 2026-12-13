@@ -13,3 +13,11 @@ export async function connectRealm(refreshToken: string, realmId: number): Promi
 export function disconnect(): void {
   TechnobladeCore.disconnect();
 }
+
+export async function startLogin(): Promise<string> {
+  return TechnobladeCore.startLogin();
+}
+
+export async function connectRealmOwn(realmId: number): Promise<string> {
+  return TechnobladeCore.connectRealmOwn(realmId);
+}
