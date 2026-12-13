@@ -12,8 +12,11 @@
  *   ← play_status(login_success)
  *   ← resource_packs_info             → client_response(have_all_packs)
  *   ← resource_pack_stack             → client_response(completed)
- *   ← start_game                      (entité, position)
+ *   ← start_game                      → request_chunk_radius
+ *                                     → serverbound_loading_screen(1)
+ *   ← respawn(ready)                  → respawn(client_ready)
  *   ← play_status(player_spawn)       → set_local_player_as_initialized
+ *                                     → serverbound_loading_screen(2)
  */
 
 import { Cipher, KeyPair, createCipher, generateKeyPair } from './crypto';
@@ -132,6 +135,8 @@ const NETHERNET_TRACE_PACKETS = new Set([
   'start_game',
   'set_local_player_as_initialized',
   'request_chunk_radius',
+  'respawn',
+  'serverbound_loading_screen',
   'move_player',
   'correct_player_move_prediction',
   'text',
@@ -231,6 +236,9 @@ export class BedrockClient {
   private settingsReceived = false;
   private handshakeReceived = false;
   private spawnBeforeStartGame = false;
+  private chunkRadiusRequested = false;
+  private loadingScreenStarted = false;
+  private loadingScreenEnded = false;
   private inputTick = 0n;
   private readonly listeners = new Set<(event: BedrockEvent) => void>();
   private walkTimer: ReturnType<typeof setInterval> | null = null;
@@ -293,6 +301,9 @@ export class BedrockClient {
     this.settingsReceived = false;
     this.handshakeReceived = false;
     this.spawnBeforeStartGame = false;
+    this.chunkRadiusRequested = false;
+    this.loadingScreenStarted = false;
+    this.loadingScreenEnded = false;
     this.handshakeTrace = '';
     this.authInputLogged = false;
     const requestedTransport = options.transport ?? 'auto';
@@ -1502,8 +1513,32 @@ export class BedrockClient {
           this.spawnBeforeStartGame = false;
           this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
         }
+        // Séquence vérifiée (JSPrismarine LoginSequence, BDS 1.26) : le
+        // rayon de chunks et l'ouverture de l'écran de chargement partent
+        // dès start_game, avant player_spawn. Sans le second, BDS/Realms
+        // ne simule pas le joueur même une fois « en jeu ».
+        this.requestChunkRadiusOnce();
+        this.sendLoadingScreenOnce(1);
+        if (this.loadingScreenEnded) this.sendLoadingScreenOnce(2, true);
         this.nether?.startGame?.();
         this.onSpawn(this.spawn);
+        return;
+      }
+      case 'respawn': {
+        // BDS envoie respawn(state=1, ready) avec la vraie position de
+        // spawn et attend respawn(state=2, client_ready) avant d'envoyer
+        // les chunks et player_spawn. Les state=0 (recherche du spawn)
+        // ne se répondent pas, et après l'entrée en jeu le respawn de
+        // mort suit un autre handshake (player_action) : on ne répond
+        // donc qu pendant la phase d'apparition initiale.
+        if (Number(decoded.params.state) === 1 && !this.loadingScreenEnded) {
+          this.send('respawn', {
+            position: decoded.params.position ?? this.world.position,
+            state: 2,
+            runtime_entity_id:
+              decoded.params.runtime_entity_id ?? this.spawn?.runtimeEntityId ?? this.world.selfId ?? 0n,
+          });
+        }
         return;
       }
       case 'text': {
@@ -1543,6 +1578,29 @@ export class BedrockClient {
     }
   }
 
+  /** Demande le rayon de terrain une seule fois par session. */
+  private requestChunkRadiusOnce(): void {
+    if (this.chunkRadiusRequested) return;
+    this.chunkRadiusRequested = true;
+    this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
+  }
+
+  /**
+   * Écran de chargement : 1 = début (après start_game), 2 = fin (après
+   * player_spawn). `force` rejoue la fin quand player_spawn a précédé
+   * start_game et qu'elle n'a donc pas encore été émise sur le fil.
+   */
+  private sendLoadingScreenOnce(type: 1 | 2, force = false): void {
+    if (type === 1) {
+      if (this.loadingScreenStarted) return;
+      this.loadingScreenStarted = true;
+    } else {
+      if (this.loadingScreenEnded && !force) return;
+      this.loadingScreenEnded = true;
+    }
+    this.send('serverbound_loading_screen', { type, loading_screen_id: undefined });
+  }
+
   private handlePlayStatus(status: string | number): void {
     const info = playStatusInfo(status);
     this.onLog(playStatusLabel(status));
@@ -1555,8 +1613,15 @@ export class BedrockClient {
       // peut arriver avant `start_game` et ne doit pas fermer cette fenêtre.
       if (this.spawn) this.send('set_local_player_as_initialized', { runtime_entity_id: this.spawn.runtimeEntityId });
       else this.spawnBeforeStartGame = true; // envoyé dès que start_game donne l'entité
-      // Sans rayon demandé, la plupart des serveurs n'envoient jamais le terrain.
-      this.send('request_chunk_radius', { chunk_radius: CHUNK_RADIUS, max_radius: CHUNK_RADIUS });
+      // Filet de sécurité si player_spawn précède start_game : le rayon
+      // part quand même, une seule fois par session.
+      this.requestChunkRadiusOnce();
+      // Fermeture de l'écran de chargement : sans elle, BDS ignore les
+      // player_auth_input (joueur non simulé). Si start_game n'est pas
+      // encore arrivé, l'ouverture partira à sa réception, puis la
+      // fermeture devra suivre : on la rejoue alors dans start_game.
+      if (this.spawn) this.sendLoadingScreenOnce(2);
+      else this.loadingScreenEnded = true;
       return;
     }
     if (info.key.startsWith('failed')) {

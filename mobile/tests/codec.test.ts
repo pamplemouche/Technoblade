@@ -91,6 +91,17 @@ describe('codec Bedrock', () => {
     ).toEqual([0x08, 4, 0, 0]);
   });
 
+  it('encode serverbound_loading_screen 1 et 2 au format filaire', () => {
+    const modern = new BedrockCodec(schemaForProtocol(2225));
+    // ID 312 en varint (b8 02), type en zigzag32, loading_screen_id absent.
+    expect(
+      Array.from(modern.encode('serverbound_loading_screen', { type: 1, loading_screen_id: undefined })),
+    ).toEqual([0xb8, 0x02, 0x02, 0x00]);
+    expect(
+      Array.from(modern.encode('serverbound_loading_screen', { type: 2, loading_screen_id: undefined })),
+    ).toEqual([0xb8, 0x02, 0x04, 0x00]);
+  });
+
   it('encode et relit une discussion', () => {
     const packet = codec.encode('text', {
       type: 'chat',
