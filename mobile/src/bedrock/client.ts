@@ -1542,7 +1542,8 @@ export class BedrockClient {
                   .map(
                     (pack) =>
                       `${pack.uuid}_${pack.version} (${pack.size ?? '?'} o${pack.cdn_url ? ', CDN' : ''}` +
-                      `${pack.content_key ? ', chiffré' : ''})`,
+                      `${pack.content_key ? ', chiffré' : ''}${(pack as any).is_premium ? ', premium' : ''}` +
+                      `${(pack as any).content_identity ? `, identité=${(pack as any).content_identity}` : ''})`,
                   )
                   .join(', ')}`
               : ''),
