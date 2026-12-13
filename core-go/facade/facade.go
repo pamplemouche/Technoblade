@@ -21,7 +21,9 @@ var conn *minecraft.Conn
 // ConnectRealm rejoint un Realm avec le refresh token Microsoft de
 // l'utilisateur et retourne un journal d'état lisible.
 func ConnectRealm(refreshToken string, realmID int) string {
-	src := auth.RefreshTokenSource(&oauth2.Token{RefreshToken: refreshToken})
+	conf := auth.AndroidConfig
+	conf.ClientID = "00000000402b5328" // client Live Connect de l'app, émetteur du refresh token
+	src := conf.RefreshTokenSource(&oauth2.Token{RefreshToken: refreshToken})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	client := realms.NewClient(src, nil)
