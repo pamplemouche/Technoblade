@@ -43,6 +43,7 @@ export class NetherNetClient implements NetherNetTransport {
   private unreliable: any = null;
   private queue: Uint8Array[] = [];
   private readonly assembler = new NetherNetAssembler();
+  private readonly unreliableAssembler = new NetherNetAssembler();
   private closed = false;
   private notified = false;
   /** Le signaling n'est plus critique après `start_game`. */
@@ -123,7 +124,7 @@ export class NetherNetClient implements NetherNetTransport {
     );
     this.watchIceErrors(pc);
     this.wireChannel(reliable);
-    this.wireChannel(unreliable);
+    this.wireChannel(unreliable, this.unreliableAssembler);
     unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (HTTP) · ${channelInfo(unreliable)}`);
     unreliable.onclose = (event: any) =>
       this.log(`UnreliableDataChannel.onclose (HTTP) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
@@ -375,7 +376,7 @@ export class NetherNetClient implements NetherNetTransport {
       this.log(`DataChannels créés · ${channelInfo(reliable)} | ${channelInfo(unreliable)}`);
       this.watchIceErrors(pc);
       this.wireChannel(reliable);
-      this.wireChannel(unreliable);
+      this.wireChannel(unreliable, this.unreliableAssembler);
     unreliable.onopen = () => this.log(`UnreliableDataChannel.onopen (services) · ${channelInfo(unreliable)}`);
       unreliable.onclose = (event: any) =>
         this.log(`UnreliableDataChannel.onclose (services) · ${channelInfo(unreliable)} · ${channelEventDetail(event)}`);
@@ -771,7 +772,7 @@ export class NetherNetClient implements NetherNetTransport {
     }
   }
 
-  private wireChannel(channel: any): void {
+  private wireChannel(channel: any, assembler: NetherNetAssembler = this.assembler): void {
     channel.onmessage = (event: { data: unknown }) => {
       try {
         const bytes = toBytes(event.data);
@@ -781,7 +782,7 @@ export class NetherNetClient implements NetherNetTransport {
           this.firstReceived.push(prefix);
           this.log(`← DataChannel ${prefix}`);
         }
-        const message = this.assembler.push(bytes);
+        const message = assembler.push(bytes);
         if (message) this.onGamePacket(message);
       } catch (error) {
         this.notifyClosed(error instanceof Error ? error.message : 'fragment NetherNet illisible');

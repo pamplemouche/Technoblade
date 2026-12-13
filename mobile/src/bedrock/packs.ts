@@ -7,6 +7,7 @@
  */
 import { sha256 } from '@noble/hashes/sha2.js';
 import { inflateRaw } from 'pako';
+import { unsafe } from '@noble/ciphers/aes.js';
 
 export interface DownloadedPack {
   id: string;
@@ -26,11 +27,49 @@ export function cachedPack(id: string): DownloadedPack | undefined {
   return memoryCache.get(id);
 }
 
+function aes256Cfb8Decrypt(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const register = Uint8Array.from(key.subarray(0, 16));
+  const expanded = unsafe.expandKeyLE(key);
+  const output = new Uint8Array(data.length);
+  for (let index = 0; index < data.length; index += 1) {
+    const keystream = unsafe.encryptBlock(expanded, Uint8Array.from(register))[0];
+    output[index] = data[index] ^ keystream;
+    register.copyWithin(0, 1);
+    register[15] = data[index];
+  }
+  return output;
+}
+
+function latin1Bytes(text: string): Uint8Array {
+  return Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+}
+
+/** Déchiffre un pack à content_key via son index contents.json. */
+function decryptPackFiles(
+  unzipped: Record<string, Uint8Array>,
+  contentKey: string,
+): Record<string, Uint8Array> {
+  const key = latin1Bytes(contentKey);
+  if (key.length !== 32) return unzipped;
+  const index = unzipped['contents.json'];
+  if (!index || index.length < 256) return unzipped;
+  const body = aes256Cfb8Decrypt(key, index.subarray(256));
+  const parsed = JSON.parse(new TextDecoder('iso-8859-1').decode(body));
+  const output = { ...unzipped };
+  for (const entry of parsed.content ?? []) {
+    if (entry.key && output[entry.path]) {
+      output[entry.path] = aes256Cfb8Decrypt(latin1Bytes(entry.key), output[entry.path]);
+    }
+  }
+  return output;
+}
+
 export function assemblePack(
   id: string,
   chunks: Map<number, Uint8Array>,
   expectedSize: number,
   expectedHash?: Uint8Array,
+  contentKey?: string,
 ): DownloadedPack {
   const ordered = [...chunks.entries()].sort((a, b) => a[0] - b[0]).map(([, bytes]) => bytes);
   const total = ordered.reduce((sum, bytes) => sum + bytes.length, 0);
@@ -57,7 +96,7 @@ export function assemblePack(
   const definitions = { items: [] as string[], blocks: [] as string[], entities: [] as string[] };
   const texts: Record<string, string> = {};
   try {
-    const unzipped = unzip(bytes);
+    const unzipped = contentKey ? decryptPackFiles(unzip(bytes), contentKey) : unzip(bytes);
     files = Object.keys(unzipped);
     const decoder = new TextDecoder();
     for (const [path, content] of Object.entries(unzipped)) {
@@ -69,7 +108,7 @@ export function assemblePack(
         json?.['minecraft:block']?.description?.identifier ??
         json?.['minecraft:entity']?.description?.identifier ??
         json?.['minecraft:client_entity']?.description?.identifier;
-      if (path.endsWith('.json') && /(^|\/)(items|blocks|entities)\//.test(path)) {
+      if (path.endsWith('.json') && /(^|\/)(items|blocks|entities|entity|attachables)\//.test(path)) {
         try {
           const name = identifier(JSON.parse(decoder.decode(content)));
           if (name) {
