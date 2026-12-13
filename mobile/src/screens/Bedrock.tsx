@@ -15,6 +15,7 @@ import { MAX_CONNECT_ATTEMPTS, isRetryableConnectError, retryDelayMs } from '../
 import { randomUuid } from '../bedrock/uuid';
 import { Badge, Body, Button, Card, ErrorText, Field, SectionTitle } from '../components/ui';
 import { accountStore } from '../device/account';
+import { connectRealm as connectRealmGoCore } from '../../modules/technoblade-core/src';
 import { colors, radius, spacing } from '../theme';
 
 interface Session {
@@ -179,6 +180,17 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
       servicesToken,
       profile: { name: fresh.gamertag || 'LeBlade', uuid: randomUuid(), xuid: fresh.xuid },
     };
+  };
+
+  const joinRealmGoCore = async (realm: Realm) => {
+    if (!account?.refreshToken) return;
+    setRealmStatus('Cœur Go : connexion au Realm…');
+    try {
+      const result = await connectRealmGoCore(account.refreshToken, Number(realm.id));
+      setRealmStatus(`Cœur Go : ${result}`);
+    } catch (e) {
+      setRealmStatus(`Cœur Go : erreur ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const joinRealm = async (realm: Realm) => {
@@ -677,6 +689,13 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
                 {realm.state} · {realm.playerCount}/{realm.maxPlayers}
               </Text>
             </View>
+            <Pressable
+              onPress={() => void joinRealmGoCore(realm)}
+              disabled={!account?.refreshToken}
+              style={[styles.playButton, !account?.refreshToken && { opacity: 0.4 }]}
+            >
+              <Text style={styles.playText}>Cœur Go</Text>
+            </Pressable>
             <Pressable
               onPress={() => joinRealm(realm)}
               disabled={!RealmsClient.isJoinable(realm) || joining !== null}
