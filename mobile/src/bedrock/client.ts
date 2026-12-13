@@ -237,6 +237,17 @@ export class BedrockClient {
   private handshakeReceived = false;
   private spawnBeforeStartGame = false;
   private chunkRadiusRequested = false;
+  private pendingPacks = new Map<string, number>();
+  private packChunks = new Map<string, number>();
+
+  private finishPack(packId: string): void {
+    this.pendingPacks.delete(packId);
+    this.packChunks.delete(packId);
+    if (this.pendingPacks.size === 0) {
+      this.onLog('resource packs · téléchargement terminé');
+      this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
+    }
+  }
   private loadingScreenStarted = false;
   private loadingScreenEnded = false;
   private inputTick = 0n;
@@ -1491,10 +1502,49 @@ export class BedrockClient {
         return;
       }
       case 'resource_packs_info': {
-        this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
+        const packs: any[] = decoded.params.texture_packs ?? [];
+        this.onLog(
+          `resource packs · ${packs.length} pack(s) annoncé(s)` +
+            (packs.length ? ` : ${packs.map((pack) => `${pack.uuid}_${pack.version}`).join(', ')}` : ''),
+        );
+        if (packs.length === 0) {
+          this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
+        } else {
+          // Flux officiel : demander les packs, télécharger chaque chunk,
+          // puis seulement annoncer DownloadingFinished.
+          this.pendingPacks = new Map(packs.map((pack) => [`${pack.uuid}_${pack.version}`, 0]));
+          this.send('resource_pack_client_response', {
+            response_status: 'send_packs',
+            resourcepackids: [...this.pendingPacks.keys()],
+          });
+        }
+        return;
+      }
+      case 'resource_pack_data_info': {
+        const { pack_id, chunk_count } = decoded.params;
+        this.packChunks.set(String(pack_id), Number(chunk_count));
+        this.onLog(`resource pack ${pack_id} · ${chunk_count} chunk(s) à télécharger`);
+        if (Number(chunk_count) > 0) {
+          this.send('resource_pack_chunk_request', { pack_id, chunk_index: 0 });
+        } else {
+          this.finishPack(String(pack_id));
+        }
+        return;
+      }
+      case 'resource_pack_chunk_data': {
+        const { pack_id, chunk_index } = decoded.params;
+        const total = this.packChunks.get(String(pack_id)) ?? 0;
+        if (Number(chunk_index) + 1 < total) {
+          this.send('resource_pack_chunk_request', { pack_id, chunk_index: Number(chunk_index) + 1 });
+        } else {
+          this.finishPack(String(pack_id));
+        }
         return;
       }
       case 'resource_pack_stack': {
+        // Le client officiel confirme le chargement des packs avant de
+        // déclarer la stack terminée.
+        try { this.send('resource_packs_ready_for_validation', {}); } catch { /* schéma ancien */ }
         this.send('resource_pack_client_response', { response_status: 'completed', resourcepackids: [] });
         return;
       }

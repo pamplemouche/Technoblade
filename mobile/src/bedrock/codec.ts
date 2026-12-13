@@ -478,6 +478,12 @@ export class BedrockCodec {
 }
 
 
+const RESOURCE_PACK_STATUS_NAME: Record<number, string> = {
+  1: 'Cancel',
+  2: 'Downloading',
+  3: 'DownloadingFinished',
+  4: 'ResourcePackStackFinished',
+};
 const RESOURCE_PACK_STATUS: Record<string, number> = {
   refused: 1,
   cancel: 1,
@@ -499,16 +505,16 @@ const RESOURCE_PACK_STATUS: Record<string, number> = {
 export function encodeResourcePackClientResponse(params: Record<string, any>): Uint8Array {
   const raw = params.response_status ?? params.response_status_name ?? 'have_all_packs';
   const status = typeof raw === 'number' ? raw : RESOURCE_PACK_STATUS[String(raw).toLowerCase()];
-  if (status === undefined) {
+  const name = RESOURCE_PACK_STATUS_NAME[status];
+  if (!name) {
     throw new Error(`statut de resource pack inconnu : ${String(raw)} (attendu have_all_packs ou completed)`);
   }
   const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
-  // Le statut voyage en VarUInt décalé d'un cran (index de l'alternative
-  // oneOf : 0 Cancel, 1 Downloading, 2 DownloadingFinished,
-  // 3 ResourcePackStackFinished) et la liste de packs n'existe que pour
-  // Downloading. Vérifié : Pumpkin (lecture VarUInt + 1), JSPrismarine
-  // (« status is the alternative index plus one »), docs Mojang oneOf.
-  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(status - 1)];
+  // Docs Mojang 1.26.60 : le type de réponse voyage en chaîne préfixée
+  // varuint (« DownloadingFinished »), et seule l'alternative Downloading
+  // porte la liste des packs demandés (array<string>).
+  const nameBytes = new TextEncoder().encode(name);
+  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(nameBytes.length), nameBytes];
   if (status === 2) {
     parts.push(encodeVarUint(ids.length));
     for (const id of ids) {
@@ -519,10 +525,7 @@ export function encodeResourcePackClientResponse(params: Record<string, any>): U
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   const out = new Uint8Array(total);
   let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
+  for (const part of parts) { out.set(part, offset); offset += part.length; }
   return out;
 }
 
