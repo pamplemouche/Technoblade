@@ -1524,9 +1524,23 @@ export class BedrockClient {
       }
       case 'resource_packs_info': {
         const packs: any[] = decoded.params.texture_packs ?? [];
+        // Le téléchargement des packs peut durer : le watchdog login de
+        // 30 s ne doit pas couper une connexion qui progresse.
+        if (this.loginTimer) clearTimeout(this.loginTimer);
+        this.loginTimer = setTimeout(() => {
+          this.fail(new Error('téléchargement des resource packs sans réponse après 180 s'));
+        }, 180_000);
         this.onLog(
           `resource packs · ${packs.length} pack(s) annoncé(s)` +
-            (packs.length ? ` : ${packs.map((pack) => `${pack.uuid}_${pack.version}`).join(', ')}` : ''),
+            (packs.length
+              ? ` : ${packs
+                  .map(
+                    (pack) =>
+                      `${pack.uuid}_${pack.version} (${pack.size ?? '?'} o${pack.cdn_url ? ', CDN' : ''}` +
+                      `${pack.content_key ? ', chiffré' : ''})`,
+                  )
+                  .join(', ')}`
+              : ''),
         );
         if (packs.length === 0) {
           this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
@@ -1534,13 +1548,49 @@ export class BedrockClient {
           // Flux officiel : demander les packs, télécharger chaque chunk,
           // puis seulement annoncer DownloadingFinished.
           const wanted = packs
+            .filter((pack) => !pack.cdn_url)
             .map((pack) => `${pack.uuid}_${pack.version}`)
             .filter((id) => !cachedPack(id));
+          const cdnPacks = packs.filter(
+            (pack) => pack.cdn_url && !cachedPack(`${pack.uuid}_${pack.version}`),
+          );
           for (const pack of packs) {
             const cached = cachedPack(`${pack.uuid}_${pack.version}`);
             if (cached && !this.downloadedPacks.includes(cached)) this.downloadedPacks.push(cached);
           }
-          if (wanted.length === 0) {
+          if (cdnPacks.length > 0) {
+            // Packs Realm servis par CDN : le client officiel les
+            // télécharge en HTTPS, le serveur n'enverra aucun chunk.
+            void (async () => {
+              for (const pack of cdnPacks) {
+                const id = `${pack.uuid}_${pack.version}`;
+                try {
+                  this.onLog(`resource pack ${id} · téléchargement CDN…`);
+                  const response = await fetch(String(pack.cdn_url));
+                  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                  const bytes = new Uint8Array(await response.arrayBuffer());
+                  const downloaded = assemblePack(id, new Map([[0, bytes]]), Number(pack.size ?? 0));
+                  this.downloadedPacks.push(downloaded);
+                  this.onLog(
+                    `resource pack téléchargé · ${downloaded.manifest?.header?.name ?? id} · ` +
+                      `${bytes.length} octets · ${downloaded.files.length} fichier(s) · ` +
+                      `${downloaded.definitions.items.length} item(s), ${downloaded.definitions.blocks.length} bloc(s)`,
+                  );
+                } catch (error) {
+                  this.onLog(
+                    `resource pack ${id} · échec CDN : ${error instanceof Error ? error.message : String(error)}`,
+                  );
+                }
+              }
+              if (this.pendingPacks.size === 0) {
+                this.send('resource_pack_client_response', {
+                  response_status: 'have_all_packs',
+                  resourcepackids: [],
+                });
+              }
+            })();
+          }
+          if (wanted.length === 0 && cdnPacks.length === 0) {
             this.onLog('resource packs · déjà téléchargés et vérifiés sur cet appareil');
             this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
             return;
@@ -1548,7 +1598,10 @@ export class BedrockClient {
           this.pendingPacks = new Map(wanted.map((id) => [id, 0]));
           this.send('resource_pack_client_response', {
             response_status: 'send_packs',
-            resourcepackids: wanted,
+            resourcepackids: [
+              ...wanted,
+              ...cdnPacks.map((pack) => `${pack.uuid}_${pack.version}`),
+            ],
           });
         }
         return;
