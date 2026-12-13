@@ -53,6 +53,7 @@ describe('client Bedrock authentifié', () => {
     client.feed('resource_pack_stack', {});
     expect(client.sent).toEqual([
       { name: 'resource_pack_client_response', params: { response_status: 'have_all_packs', resourcepackids: [] } },
+      { name: 'resource_packs_ready_for_validation', params: {} },
       { name: 'resource_pack_client_response', params: { response_status: 'completed', resourcepackids: [] } },
     ]);
   });
