@@ -1,8 +1,11 @@
 module github.com/pamplemouche/technoblade/core-go
 
-go 1.25.0
+go 1.26.0
 
-require github.com/sandertv/gophertunnel v1.64.0
+require (
+	github.com/sandertv/gophertunnel v1.64.0
+	golang.org/x/oauth2 v0.38.0
+)
 
 require (
 	github.com/coder/websocket v1.8.14 // indirect
@@ -37,7 +40,6 @@ require (
 	golang.org/x/exp v0.0.0-20240909161429-701f63a606c0 // indirect
 	golang.org/x/image v0.21.0 // indirect
 	golang.org/x/net v0.50.0 // indirect
-	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sys v0.41.0 // indirect
 	golang.org/x/text v0.34.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
