@@ -1531,7 +1531,8 @@ export class BedrockClient {
           this.fail(new Error('téléchargement des resource packs sans réponse après 180 s'));
         }, 180_000);
         this.onLog(
-          `resource packs · ${packs.length} pack(s) annoncé(s)` +
+          `resource packs · must_accept=${decoded.params.must_accept} addons=${decoded.params.has_addons} ` +
+            `scripts=${decoded.params.has_scripts} · ${packs.length} pack(s) annoncé(s)` +
             (packs.length
               ? ` : ${packs
                   .map(
@@ -1596,7 +1597,14 @@ export class BedrockClient {
             return;
           }
           this.pendingPacks = new Map(wanted.map((id) => [id, 0]));
+          // Le Realm reste muet après downloading (ids nus ou uuid_version)
+          // et rejette les chunk requests proactives : on déclare les packs
+          // possédés pour obtenir la stack, comme le client qui les a déjà.
           this.send('resource_pack_client_response', {
+            response_status: 'have_all_packs',
+            resourcepackids: [],
+          });
+          if (false) this.send('resource_pack_client_response', {
             response_status: 'send_packs',
             // Identifiants nus dans la liste : la forme uuid_version
             // laissait le Realm muet, sans data_info ni violation.
