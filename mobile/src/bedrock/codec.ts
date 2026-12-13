@@ -505,16 +505,16 @@ const RESOURCE_PACK_STATUS: Record<string, number> = {
 export function encodeResourcePackClientResponse(params: Record<string, any>): Uint8Array {
   const raw = params.response_status ?? params.response_status_name ?? 'have_all_packs';
   const status = typeof raw === 'number' ? raw : RESOURCE_PACK_STATUS[String(raw).toLowerCase()];
-  const name = RESOURCE_PACK_STATUS_NAME[status];
-  if (!name) {
+  if (!RESOURCE_PACK_STATUS_NAME[status]) {
     throw new Error(`statut de resource pack inconnu : ${String(raw)} (attendu have_all_packs ou completed)`);
   }
   const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
-  // Docs Mojang 1.26.60 : le type de réponse voyage en chaîne préfixée
-  // varuint (« DownloadingFinished »), et seule l'alternative Downloading
-  // porte la liste des packs demandés (array<string>).
-  const nameBytes = new TextEncoder().encode(name);
-  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(nameBytes.length), nameBytes];
+  // Sélecteur oneOf en VarUInt : index de l'alternative (0 Cancel,
+  // 1 Downloading, 2 DownloadingFinished, 3 ResourcePackStackFinished).
+  // Preuve terrain : une chaîne donnait « Invalid element index » côté
+  // Realm, sa longueur étant lue comme index. Seule Downloading porte
+  // la liste des packs demandés (array<string>).
+  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(status - 1)];
   if (status === 2) {
     parts.push(encodeVarUint(ids.length));
     for (const id of ids) {
