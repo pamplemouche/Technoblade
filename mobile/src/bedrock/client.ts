@@ -1598,18 +1598,12 @@ export class BedrockClient {
           this.pendingPacks = new Map(wanted.map((id) => [id, 0]));
           this.send('resource_pack_client_response', {
             response_status: 'send_packs',
-            resourcepackids: [
-              ...wanted,
-              ...cdnPacks.map((pack) => `${pack.uuid}_${pack.version}`),
-            ],
+            // Identifiants nus dans la liste : la forme uuid_version
+            // laissait le Realm muet, sans data_info ni violation.
+            resourcepackids: packs
+              .filter((pack) => !cachedPack(`${pack.uuid}_${pack.version}`))
+              .map((pack) => String(pack.uuid)),
           });
-          // Demandes de chunk proactives : certains serveurs attendent la
-          // première demande du client avant d'envoyer les infos du pack.
-          for (const id of wanted) {
-            try {
-              this.send('resource_pack_chunk_request', { pack_id: id, chunk_index: 0 });
-            } catch { /* schéma ancien */ }
-          }
         }
         return;
       }
@@ -1718,7 +1712,11 @@ export class BedrockClient {
         return;
       }
       case 'disconnect': {
-        const message = decoded.params.message ?? 'déconnecté par le serveur';
+        const reason = decoded.params.reason;
+        const message =
+          decoded.params.message ||
+          `déconnecté par le serveur (raison=${reason ?? 'inconnue'})`;
+        this.onLog(`disconnect · raison=${reason ?? 'inconnue'} message=« ${decoded.params.message ?? ''} »`);
         this.onDisconnect(String(message));
         this.close(String(message));
         return;
