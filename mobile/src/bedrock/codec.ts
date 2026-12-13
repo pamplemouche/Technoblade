@@ -479,10 +479,10 @@ export class BedrockCodec {
 
 
 const RESOURCE_PACK_STATUS_NAME: Record<number, string> = {
-  1: 'Cancel',
-  2: 'Downloading',
-  3: 'DownloadingFinished',
-  4: 'ResourcePackStackFinished',
+  1: 'cancel',
+  2: 'downloading',
+  3: 'downloading_finished',
+  4: 'resource_pack_stack_finished',
 };
 const RESOURCE_PACK_STATUS: Record<string, number> = {
   refused: 1,
@@ -509,12 +509,19 @@ export function encodeResourcePackClientResponse(params: Record<string, any>): U
     throw new Error(`statut de resource pack inconnu : ${String(raw)} (attendu have_all_packs ou completed)`);
   }
   const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
-  // Sélecteur oneOf en VarUInt : index de l'alternative (0 Cancel,
-  // 1 Downloading, 2 DownloadingFinished, 3 ResourcePackStackFinished).
-  // Preuve terrain : une chaîne donnait « Invalid element index » côté
-  // Realm, sa longueur étant lue comme index. Seule Downloading porte
-  // la liste des packs demandés (array<string>).
-  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(status - 1)];
+  // Le paquet porte les deux : index oneOf en VarUInt (0 cancel,
+  // 1 downloading, 2 downloading_finished, 3 resource_pack_stack_finished),
+  // puis le type de réponse en chaîne minuscule dans l'alternative.
+  // Preuves terrain : chaîne seule = « Invalid element index » ;
+  // index seul = « not one of the following strings: 'cancel',
+  // 'downloading', … ». Seule downloading porte la liste des packs.
+  const nameBytes = new TextEncoder().encode(RESOURCE_PACK_STATUS_NAME[status]);
+  const parts: Uint8Array[] = [
+    new Uint8Array([0x08]),
+    encodeVarUint(status - 1),
+    encodeVarUint(nameBytes.length),
+    nameBytes,
+  ];
   if (status === 2) {
     parts.push(encodeVarUint(ids.length));
     for (const id of ids) {
