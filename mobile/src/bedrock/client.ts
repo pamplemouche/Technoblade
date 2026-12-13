@@ -28,6 +28,7 @@ import {
   readPacketId,
   schemaForProtocol,
 } from './codec';
+import { assemblePack, cachedPack, type DownloadedPack } from './packs';
 import { BedrockFraming } from './frame';
 import { authInputParams } from './inputs';
 import { LoginOptions, Profile, acceptServerHandshake, buildLoginPacket, describeLoginForLog } from './login';
@@ -239,8 +240,28 @@ export class BedrockClient {
   private chunkRadiusRequested = false;
   private pendingPacks = new Map<string, number>();
   private packChunks = new Map<string, number>();
+  private packData = new Map<string, { chunks: Map<number, Uint8Array>; size: number; hash?: Uint8Array }>();
+  /** Packs réellement téléchargés et lus, utilisables par le client. */
+  readonly downloadedPacks: DownloadedPack[] = [];
 
   private finishPack(packId: string): void {
+    const entry = this.packData.get(packId);
+    if (entry) {
+      try {
+        const pack = assemblePack(packId, entry.chunks, entry.size, entry.hash);
+        this.downloadedPacks.push(pack);
+        const name = pack.manifest?.header?.name ?? packId;
+        this.onLog(
+          `resource pack téléchargé · ${name} · ${pack.bytes.length} octets · ` +
+            `hash ${pack.hashVerified ? 'vérifié' : 'non vérifié'} · ${pack.files.length} fichier(s) · ` +
+            `${pack.definitions.items.length} item(s), ${pack.definitions.blocks.length} bloc(s), ` +
+            `${pack.definitions.entities.length} entité(s)`,
+        );
+      } catch (error) {
+        this.onLog(`resource pack ${packId} · ${error instanceof Error ? error.message : String(error)}`);
+      }
+      this.packData.delete(packId);
+    }
     this.pendingPacks.delete(packId);
     this.packChunks.delete(packId);
     if (this.pendingPacks.size === 0) {
@@ -1512,17 +1533,34 @@ export class BedrockClient {
         } else {
           // Flux officiel : demander les packs, télécharger chaque chunk,
           // puis seulement annoncer DownloadingFinished.
-          this.pendingPacks = new Map(packs.map((pack) => [`${pack.uuid}_${pack.version}`, 0]));
+          const wanted = packs
+            .map((pack) => `${pack.uuid}_${pack.version}`)
+            .filter((id) => !cachedPack(id));
+          for (const pack of packs) {
+            const cached = cachedPack(`${pack.uuid}_${pack.version}`);
+            if (cached && !this.downloadedPacks.includes(cached)) this.downloadedPacks.push(cached);
+          }
+          if (wanted.length === 0) {
+            this.onLog('resource packs · déjà téléchargés et vérifiés sur cet appareil');
+            this.send('resource_pack_client_response', { response_status: 'have_all_packs', resourcepackids: [] });
+            return;
+          }
+          this.pendingPacks = new Map(wanted.map((id) => [id, 0]));
           this.send('resource_pack_client_response', {
             response_status: 'send_packs',
-            resourcepackids: [...this.pendingPacks.keys()],
+            resourcepackids: wanted,
           });
         }
         return;
       }
       case 'resource_pack_data_info': {
-        const { pack_id, chunk_count } = decoded.params;
+        const { pack_id, chunk_count, size, hash } = decoded.params;
         this.packChunks.set(String(pack_id), Number(chunk_count));
+        this.packData.set(String(pack_id), {
+          chunks: new Map(),
+          size: Number(size ?? 0),
+          hash: hash ? Uint8Array.from(hash as any) : undefined,
+        });
         this.onLog(`resource pack ${pack_id} · ${chunk_count} chunk(s) à télécharger`);
         if (Number(chunk_count) > 0) {
           this.send('resource_pack_chunk_request', { pack_id, chunk_index: 0 });
@@ -1532,7 +1570,9 @@ export class BedrockClient {
         return;
       }
       case 'resource_pack_chunk_data': {
-        const { pack_id, chunk_index } = decoded.params;
+        const { pack_id, chunk_index, payload } = decoded.params;
+        const entry = this.packData.get(String(pack_id));
+        if (entry && payload) entry.chunks.set(Number(chunk_index), Uint8Array.from(payload as any));
         const total = this.packChunks.get(String(pack_id)) ?? 0;
         if (Number(chunk_index) + 1 < total) {
           this.send('resource_pack_chunk_request', { pack_id, chunk_index: Number(chunk_index) + 1 });
