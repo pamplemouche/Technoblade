@@ -490,12 +490,11 @@ const RESOURCE_PACK_STATUS: Record<string, number> = {
 };
 
 /**
- * Format filaire vérifié (gophertunnel, docs Mojang 1.26.60) : un octet de
- * statut (1 Cancel, 2 Downloading, 3 DownloadingFinished,
- * 4 ResourcePackStackFinished), puis le nombre de packs en uint16 LE et
- * chaque identifiant en chaîne préfixée varuint. Le schéma protodef
- * embarqué décalait le statut et ajoutait un nom en chaîne que le serveur
- * lisait comme un compteur énorme : packet_violation_warning.
+ * Format filaire vérifié (docs Mojang oneOf, JSPrismarine, Pumpkin) :
+ * statut en VarUInt décalé d'un cran (0 Cancel, 1 Downloading,
+ * 2 DownloadingFinished, 3 ResourcePackStackFinished), liste de packs
+ * uniquement pour Downloading. Toute autre forme donne une
+ * packet_violation_warning côté Realm.
  */
 export function encodeResourcePackClientResponse(params: Record<string, any>): Uint8Array {
   const raw = params.response_status ?? params.response_status_name ?? 'have_all_packs';
@@ -504,10 +503,18 @@ export function encodeResourcePackClientResponse(params: Record<string, any>): U
     throw new Error(`statut de resource pack inconnu : ${String(raw)} (attendu have_all_packs ou completed)`);
   }
   const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
-  const parts: Uint8Array[] = [new Uint8Array([0x08, status, ids.length & 0xff, (ids.length >> 8) & 0xff])];
-  for (const id of ids) {
-    const bytes = new TextEncoder().encode(id);
-    parts.push(encodeVarUint(bytes.length), bytes);
+  // Le statut voyage en VarUInt décalé d'un cran (index de l'alternative
+  // oneOf : 0 Cancel, 1 Downloading, 2 DownloadingFinished,
+  // 3 ResourcePackStackFinished) et la liste de packs n'existe que pour
+  // Downloading. Vérifié : Pumpkin (lecture VarUInt + 1), JSPrismarine
+  // (« status is the alternative index plus one »), docs Mojang oneOf.
+  const parts: Uint8Array[] = [new Uint8Array([0x08]), encodeVarUint(status - 1)];
+  if (status === 2) {
+    parts.push(encodeVarUint(ids.length));
+    for (const id of ids) {
+      const bytes = new TextEncoder().encode(id);
+      parts.push(encodeVarUint(bytes.length), bytes);
+    }
   }
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   const out = new Uint8Array(total);

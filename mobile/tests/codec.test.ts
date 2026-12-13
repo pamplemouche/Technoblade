@@ -75,20 +75,20 @@ describe('codec Bedrock', () => {
 
   it('encode resource_pack_client_response au format filaire réel', () => {
     const modern = new BedrockCodec(schemaForProtocol(2225));
-    // Octet de statut + compteur uint16 LE, sans nom en chaîne : c'est ce
+    // Statut VarUInt décalé d'un cran, sans compteur hors Downloading : c'est ce
     // que le Realm lit, l'ancien encodage déclenchait une violation.
     expect(
       Array.from(modern.encode('resource_pack_client_response', {
         response_status: 'have_all_packs',
         resourcepackids: [],
       })),
-    ).toEqual([0x08, 3, 0, 0]);
+    ).toEqual([0x08, 2]);
     expect(
       Array.from(modern.encode('resource_pack_client_response', {
         response_status: 'completed',
         resourcepackids: [],
       })),
-    ).toEqual([0x08, 4, 0, 0]);
+    ).toEqual([0x08, 3]);
   });
 
   it('encode serverbound_loading_screen 1 et 2 au format filaire', () => {
