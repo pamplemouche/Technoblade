@@ -481,8 +481,8 @@ export class BedrockCodec {
 const RESOURCE_PACK_STATUS_NAME: Record<number, string> = {
   1: 'cancel',
   2: 'downloading',
-  3: 'downloading_finished',
-  4: 'resource_pack_stack_finished',
+  3: 'downloadingfinished',
+  4: 'resourcepackstackfinished',
 };
 const RESOURCE_PACK_STATUS: Record<string, number> = {
   refused: 1,
@@ -490,9 +490,9 @@ const RESOURCE_PACK_STATUS: Record<string, number> = {
   send_packs: 2,
   downloading: 2,
   have_all_packs: 3,
-  downloading_finished: 3,
+  downloadingfinished: 3,
   completed: 4,
-  resource_pack_stack_finished: 4,
+  resourcepackstackfinished: 4,
 };
 
 /**
@@ -510,7 +510,7 @@ export function encodeResourcePackClientResponse(params: Record<string, any>): U
   }
   const ids: string[] = Array.isArray(params.resourcepackids) ? params.resourcepackids.map(String) : [];
   // Le paquet porte les deux : index oneOf en VarUInt (0 cancel,
-  // 1 downloading, 2 downloading_finished, 3 resource_pack_stack_finished),
+  // 1 downloading, 2 downloadingfinished, 3 resourcepackstackfinished),
   // puis le type de réponse en chaîne minuscule dans l'alternative.
   // Preuves terrain : chaîne seule = « Invalid element index » ;
   // index seul = « not one of the following strings: 'cancel',
