@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Account, AuthError, DeviceCode, MicrosoftAuth, NETHERNET_IDP_DOMAIN } from '../auth/microsoft';
 import { MULTIPLAYER_RELYING_PARTY, fetchMinecraftChain } from '../auth/mojang';
 import { Realm, RealmsClient, RealmsError } from '../auth/realms';
@@ -760,7 +760,18 @@ export function BedrockScreen({ onOpenDashboard }: { onOpenDashboard?: () => voi
               </Pressable>
             </View>
             {session.journal.length ? (
-              <Text style={styles.probeHint}>{session.journal.slice(0, 5).join('\n')}</Text>
+              <>
+                <Text style={styles.probeHint}>{session.journal.slice(0, 5).join('\n')}</Text>
+                <Button
+                  title="Partager tout le journal"
+                  onPress={() =>
+                    void Share.share({
+                      title: 'Journal Technoblade',
+                      message: [...session.journal].reverse().join('\n'),
+                    })
+                  }
+                />
+              </>
             ) : null}
             {session.messages.length ? (
               <Text style={styles.probeLine}>{session.messages.slice(-4).join('\n')}</Text>
