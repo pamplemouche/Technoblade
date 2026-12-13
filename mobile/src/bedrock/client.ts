@@ -241,6 +241,7 @@ export class BedrockClient {
   private pendingPacks = new Map<string, number>();
   private packChunks = new Map<string, number>();
   private packData = new Map<string, { chunks: Map<number, Uint8Array>; size: number; hash?: Uint8Array }>();
+  private packContentKeys = new Map<string, string>();
   /** Packs réellement téléchargés et lus, utilisables par le client. */
   readonly downloadedPacks: DownloadedPack[] = [];
 
@@ -248,7 +249,10 @@ export class BedrockClient {
     const entry = this.packData.get(packId);
     if (entry) {
       try {
-        const pack = assemblePack(packId, entry.chunks, entry.size, entry.hash);
+        const pack = assemblePack(packId, entry.chunks, entry.size, entry.hash, this.packContentKeys.get(packId));
+        if (entry.hash && !pack.hashVerified) {
+          throw new Error('hash SHA-256 du pack non concordant, téléchargement refusé');
+        }
         this.downloadedPacks.push(pack);
         const name = pack.manifest?.header?.name ?? packId;
         this.onLog(
@@ -258,7 +262,10 @@ export class BedrockClient {
             `${pack.definitions.entities.length} entité(s)`,
         );
       } catch (error) {
-        this.onLog(`resource pack ${packId} · ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        this.onLog(`resource pack ${packId} · ${message}`);
+        this.fail(new Error(`resource pack ${packId} illisible : ${message}`));
+        return;
       }
       this.packData.delete(packId);
     }
@@ -1528,6 +1535,7 @@ export class BedrockClient {
       }
       case 'resource_packs_info': {
         const packs: any[] = decoded.params.texture_packs ?? [];
+        for (const pack of packs) if (pack.content_key) { this.packContentKeys.set(String(pack.uuid), String(pack.content_key)); this.packContentKeys.set(`${pack.uuid}_${pack.version}`, String(pack.content_key)); }
         // Le téléchargement des packs peut durer : le watchdog login de
         // 30 s ne doit pas couper une connexion qui progresse.
         if (this.loginTimer) clearTimeout(this.loginTimer);
@@ -1689,7 +1697,7 @@ export class BedrockClient {
             position: decoded.params.position ?? this.world.position,
             state: 2,
             runtime_entity_id:
-              decoded.params.runtime_entity_id ?? this.spawn?.runtimeEntityId ?? this.world.selfId ?? 0n,
+              this.spawn?.runtimeEntityId ?? this.world.selfId ?? decoded.params.runtime_entity_id ?? 0n,
           });
         }
         return;
